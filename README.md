@@ -19,3 +19,7 @@ To compile:
 g++ -o gpio_test gpio_test.cpp -l wiringPi
 sudo ./gpio_test
 ```
+For the python component:
+- Install a python venv
+- Install rpi_ws281x
+- Run the python venv file in bin folder as sudo
