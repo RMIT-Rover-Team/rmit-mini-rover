@@ -3,8 +3,8 @@
 #include <vector>
 
 // Configure this to GPIO pins of all four motors using std::vector
-const std::vector<int> forwards_pins = {26, 24, 1, 16};
-const std::vector<int> backwards_pins = {23, 27, 0, 15};
+const std::vector<int> forwards_pins = {23, 24, 1, 16};
+const std::vector<int> backwards_pins = {26, 27, 0, 15};
 const std::vector<int> enable_pins = {2, 29, 28, 7, 9};
 
 // Create PWM configuration for all pins
