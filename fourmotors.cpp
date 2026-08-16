@@ -3,8 +3,8 @@
 #include <array>
 
 // Configure this to GPIO pins of all four motors using std::array with a fixed size of 4
-const std::array<int, 4> forwards_pins = {12, 19, 18, 15};
-const std::array<int, 4> backwards_pins = {13, 16, 17, 14};
+const std::array<int, 4> forwards_pins = {26, 24, 1, 16};
+const std::array<int, 4> backwards_pins = {23, 27, 0, 15};
 
 // Create PWM configuration for all pins
 void configurePwm(const std::array<int, 4>& pins) {
@@ -41,7 +41,7 @@ int main(void) {
     // --- FORWARDS ---
 
     // Set all motors to max for 5 seconds
-    setAllMotors(forwards_pins, 100);
+    setAllMotors(forwards_pins, 10);
     delay(5000);
 
     // Stop motors
@@ -51,7 +51,7 @@ int main(void) {
     // --- BACKWARDS ---
 
     // Set all motors to max for 5 seconds
-    setAllMotors(backwards_pins, 100);
+    setAllMotors(backwards_pins, 10);
     delay(5000);
 
     // Stop motors using stopAllMotors()
