@@ -23,3 +23,16 @@ For the python component:
 - Install a python venv
 - Install rpi_ws281x
 - Run the python venv file in bin folder as sudo
+
+## Wireless communication:
+- Connect the host and Raspberrypi to the same WiFi network. Configure `xboxcontrol.py` to send signals to the IP of the Raspberry Pi (use `ip a` on the Pi through SSH to find out the ip address - setup wifi using `nmtui`, via SSH). Run `xboxcontrol.py` on the host machine. 
+- On the Raspberry Pi, take the `fourmotors_listener.cpp` file, rename it to `control.cpp`, compile it using the following command: `g++ control.cpp -o control -lwiringPi -lpthread` and run using `./control`
+
+## 🎮 The Updated Control Map🕹️ 
+### Left Analog Stick (Standard Modes)
+- **Push Up / Down:** Linear forward and backward throttle control (0 to 100% proportional speed).
+- **Push Left / Right:** Turns or spins the rover on a dime. Diagonal Angles: Standard car-like mixing (blends turning and forward speeds together).
+### 🔘 Button Special Features
+- **Hold B Button:** Strafe Right ➡️ Moves the entire chassis directly sideways to the right by cross-spinning the wheel tracks at maximum power.
+- **Hold X Button:** Strafe Left ⬅️ Moves the entire chassis directly sideways to the left.
+- **Tap A Button:** Emergency Handbrake 🛑 Instantly forces all motor variables back to absolute zero and cuts pin power.
