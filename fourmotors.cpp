@@ -65,7 +65,7 @@ int main(void) {
     // --- FORWARDS ---
 
     // Set all motors to max for 5 seconds
-    setAllMotors(forwards_pins, 10);
+    setAllMotors(forwards_pins, 100);
     delay(5000);
 
     // Stop motors
@@ -75,7 +75,7 @@ int main(void) {
     // --- BACKWARDS ---
 
     // Set all motors to max for 5 seconds
-    setAllMotors(backwards_pins, 10);
+    setAllMotors(backwards_pins, 100);
     delay(5000);
 
     // Stop motors using stopAllMotors()
