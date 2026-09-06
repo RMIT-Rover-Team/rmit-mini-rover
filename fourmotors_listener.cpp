@@ -28,14 +28,12 @@ void configurePwm() {
     }
 }
 
-// Stop all physical drive pins
 void stopAllDriveMotors() {
     for (int pin : all_motor_pins) {
         softPwmWrite(pin, 0);
     }
 }
 
-// Helper to write to an explicit direction pair
 void driveMotorPair(int fwd_pin, int bwd_pin, int speed) {
     if (speed > 0) {
         softPwmWrite(bwd_pin, 0);
@@ -92,11 +90,7 @@ int main(void) {
         return 1;
     }
 
-    std::cout << "📡 Strafing Rover Receiver Online. Listening on UDP port " << PORT << "..." << std::endl;
-
-    int current_forward_value = 0;
-    int current_turn_value = 0;
-    bool is_strafing = false;
+    std::cout << "📡 Custom Mecanum Strafe Receiver Active on Port " << PORT << "..." << std::endl;
 
     try {
         while (true) {
@@ -107,69 +101,55 @@ int main(void) {
                 buffer[len] = '\0';
                 std::string msg(buffer);
 
-                size_t first_colon = msg.find(':');
-                if (first_colon != std::string::npos) {
-                    std::string type = msg.substr(0, first_colon);
+                if (msg.rfind("DATA:", 0) == 0) {
+                    float turn_stick = 0.0f;
+                    float fwd_stick = 0.0f;
+                    int btn_a = 0, btn_b = 0, btn_x = 0;
 
-                    if (type == "AXIS" && !is_strafing) {
-                        size_t second_colon = msg.find(':', first_colon + 1);
-                        int axis_num = std::stoi(msg.substr(first_colon + 1, second_colon - first_colon - 1));
-                        float axis_val = std::stof(msg.substr(second_colon + 1));
+                    std::sscanf(msg.c_str(), "DATA:%f:%f:%d:%d:%d", &turn_stick, &fwd_stick, &btn_a, &btn_b, &btn_x);
 
-                        if (std::abs(axis_val) < 0.15f) axis_val = 0.0f;
+                    int forward_val = static_cast<int>(-fwd_stick * 100);
+                    int turn_val = static_cast<int>(turn_stick * 100);
 
-                        if (axis_num == 1) current_forward_value = static_cast<int>(-axis_val * 100);
-                        else if (axis_num == 0) current_turn_value = static_cast<int>(axis_val * 100);
-
-                        // Mix Arcade standard steering
-                        int left_speed  = current_forward_value + current_turn_value;
-                        int right_speed = current_forward_value - current_turn_value;
-
-                        left_speed  = std::max(-100, std::min(100, left_speed));
-                        right_speed = std::max(-100, std::min(100, right_speed));
-
-                        // Write to all 4 corners
-                        driveMotorPair(LF_FWD, LF_BWD, left_speed);
-                        driveMotorPair(LR_FWD, LR_BWD, left_speed);
-                        driveMotorPair(RF_FWD, RF_BWD, right_speed);
-                        driveMotorPair(RR_FWD, RR_BWD, right_speed);
+                    if (btn_a == 1) {
+                        stopAllDriveMotors();
+                        continue;
                     }
-                    else if (type == "BTN") {
-                        size_t second_colon = msg.find(':', first_colon + 1);
-                        int btn_num = std::stoi(msg.substr(first_colon + 1, second_colon - first_colon - 1));
-                        int btn_state = std::stoi(msg.substr(second_colon + 1));
 
-                        // Button A (0): Emergency Handbrake
-                        if (btn_num == 0 && btn_state == 1) {
-                            current_forward_value = 0; current_turn_value = 0;
-                            is_strafing = false;
+                    // --- STRATEGIC MODE RESOLUTION MIXER ---
+                    if (btn_b == 1) {
+                        // STRAFE RIGHT Configuration Request
+                        driveMotorPair(LF_FWD, LF_BWD, -50);   // Top Left: Clockwise / Forward
+                        driveMotorPair(LR_FWD, LR_BWD, 50);  // Bottom Left: Anti-Clockwise / Backward
+                        driveMotorPair(RF_FWD, RF_BWD, -50);  // Top Right: Anti-Clockwise / Backward
+                        driveMotorPair(RR_FWD, RR_BWD, 50);   // Bottom Right: Clockwise / Forward
+                    }
+                    else if (btn_x == 1) {
+                        // STRAFE LEFT Configuration Request
+                        driveMotorPair(LF_FWD, LF_BWD, 50);  // Top Left: Anti-Clockwise / Backward
+                        driveMotorPair(LR_FWD, LR_BWD, -50);   // Bottom Left: Clockwise / Forward
+                        driveMotorPair(RF_FWD, RF_BWD, 50);    // Top Right: Clockwise / Forward
+                        driveMotorPair(RR_FWD, RR_BWD, -50);  // Bottom Right: Anti-Clockwise / Backward
+                    }
+                    else {
+                        // STANDARD TANK STEERING CONSTRAINTS
+                        if (forward_val == 0 && turn_val == 0) {
                             stopAllDriveMotors();
-                        }
-                        // Button B (1): Strafe Right (Full Max Power = 100)
-                        else if (btn_num == 1) {
-                            if (btn_state == 1) {
-                                is_strafing = true;
-                                driveMotorPair(LF_FWD, LF_BWD, 100);  // LF Forward
-                                driveMotorPair(LR_FWD, LR_BWD, -100); // LR Backward
-                                driveMotorPair(RF_FWD, RF_BWD, -100); // RF Backward
-                                driveMotorPair(RR_FWD, RR_BWD, 100);  // RR Forward
-                            } else {
-                                is_strafing = false;
-                                stopAllDriveMotors();
-                            }
-                        }
-                        // Button X (2): Strafe Left (Full Max Power = 100)
-                        else if (btn_num == 2) {
-                            if (btn_state == 1) {
-                                is_strafing = true;
-                                driveMotorPair(LF_FWD, LF_BWD, -100); // LF Backward
-                                driveMotorPair(LR_FWD, LR_BWD, 100);  // LR Forward
-                                driveMotorPair(RF_FWD, RF_BWD, 100);  // RF Forward
-                                driveMotorPair(RR_FWD, RR_BWD, -100); // RR Backward
-                            } else {
-                                is_strafing = false;
-                                stopAllDriveMotors();
-                            }
+                        } else {
+                            int lf_speed = forward_val - turn_val;
+                            int lr_speed = forward_val + turn_val;
+                            int rf_speed = forward_val + turn_val;
+                            int rr_speed = forward_val - turn_val;
+
+                            lf_speed = std::max(-100, std::min(100, lf_speed));
+                            lr_speed = std::max(-100, std::min(100, lr_speed));
+                            rf_speed = std::max(-100, std::min(100, rf_speed));
+                            rr_speed = std::max(-100, std::min(100, rr_speed));
+
+                            driveMotorPair(LF_FWD, LF_BWD, lf_speed);
+                            driveMotorPair(LR_FWD, LR_BWD, lr_speed);
+                            driveMotorPair(RF_FWD, RF_BWD, rf_speed);
+                            driveMotorPair(RR_FWD, RR_BWD, rr_speed);
                         }
                     }
                 }

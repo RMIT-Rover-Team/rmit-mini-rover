@@ -4,86 +4,55 @@ import sys
 import pygame
 
 # --- CONFIGURATION ---
-# Change this to your Raspberry Pi's actual local Wi-Fi IP address
-PI_IP = "10.37.229.48"
+PI_IP = "10.37.229.48"  # Replace with your Pi's IP
 PI_PORT = 5005
 
-# Setup UDP Socket
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
-
-# Force macOS to allow background hardware tracking
 os.environ["SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"] = "1"
 
 pygame.init()
 pygame.joystick.init()
 
-# Setup standard window context required by macOS
 screen = pygame.display.set_mode((300, 200))
-pygame.display.set_caption("Press Controller Buttons")
+pygame.display.set_caption("Continuous Robot Broadcast")
 
-# Keep track of active controllers
-joysticks = {}
-
-print(f"🚀 Streaming Xbox inputs to Raspberry Pi at {PI_IP}:{PI_PORT}...")
-print("⚠️ CRITICAL: Click on the 'Press Controller Buttons' window to focus it! ⚠️\n")
+print(f"🚀 Streaming real-time telemetry to {PI_IP}:{PI_PORT}...")
 
 clock = pygame.time.Clock()
+controller = None
 
 try:
     while True:
-        # Check the operating system event queue
         for event in pygame.event.get():
             if event.type == pygame.QUIT:
                 sys.exit()
-
-            # Handle controller connection dynamically
             if event.type == pygame.JOYDEVICEADDED:
-                joy = pygame.joystick.Joystick(event.device_index)
-                joy.init()
-                joysticks[joy.get_instance_id()] = joy
-                print(f"🎮 Controller Connected: {joy.get_name()}")
+                controller = pygame.joystick.Joystick(event.device_index)
+                controller.init()
+                print(f"🎮 Connected to: {controller.get_name()}")
 
-                # Notify Pi a controller connected
-                msg = f"CONNECT:{joy.get_name()}"
-                sock.sendto(msg.encode(), (PI_IP, PI_PORT))
+        if controller:
+            # 1. Capture Joystick Analog Inputs
+            axis_0 = controller.get_axis(0) # Left/Right
+            axis_1 = controller.get_axis(1) # Up/Down
+            
+            # Apply Deadzone Filtering on the transmitter side
+            if abs(axis_0) < 0.15: axis_0 = 0.0
+            if abs(axis_1) < 0.15: axis_1 = 0.0
 
-            # Handle controller disconnection
-            elif event.type == pygame.JOYDEVICEREMOVED:
-                if event.instance_id in joysticks:
-                    name = joysticks[event.instance_id].get_name()
-                    print(f"❌ Controller Disconnected: {name}")
-                    del joysticks[event.instance_id]
+            # 2. Capture Button Inputs
+            btn_a = controller.get_button(0) # Handbrake
+            btn_b = controller.get_button(1) # Strafe Right
+            btn_x = controller.get_button(2) # Strafe Left
 
-                    # Notify Pi a controller disconnected
-                    msg = f"DISCONNECT:{name}"
-                    sock.sendto(msg.encode(), (PI_IP, PI_PORT))
+            # 3. Compile standard continuous packet
+            # Format -> DATA:axis0:axis1:btnA:btnB:btnX
+            message = f"DATA:{axis_0:.2f}:{axis_1:.2f}:{btn_a}:{btn_b}:{btn_x}"
+            sock.sendto(message.encode(), (PI_IP, PI_PORT))
 
-            # 1. Listen for Button Inputs
-            elif event.type == pygame.JOYBUTTONDOWN:
-                print(f"🔘 Button {event.button} pressed!")
-                msg = f"BTN:{event.button}:1"
-                sock.sendto(msg.encode(), (PI_IP, PI_PORT))
-
-            elif event.type == pygame.JOYBUTTONUP:
-                print(f"⚪ Button {event.button} released!")
-                msg = f"BTN:{event.button}:0"
-                sock.sendto(msg.encode(), (PI_IP, PI_PORT))
-
-            # 2. Listen for Analog Stick / Trigger Movements
-            elif event.type == pygame.JOYAXISMOTION:
-                if abs(event.value) > 0.15:  # Deadzone to filter out stick drift
-                    print(f"🕹️ Axis {event.axis} shifted to {event.value:.2f}")
-                    msg = f"AXIS:{event.axis}:{event.value:.2f}"
-                    sock.sendto(msg.encode(), (PI_IP, PI_PORT))
-
-            # 3. Listen for D-Pad Movements
-            elif event.type == pygame.JOYHATMOTION:
-                print(f"🧭 D-Pad changed position to {event.value}")
-                msg = f"HAT:{event.value[0]}:{event.value[1]}"
-                sock.sendto(msg.encode(), (PI_IP, PI_PORT))
-
-        clock.tick(60)
+        clock.tick(60) # High-frequency 60Hz loop
 
 except KeyboardInterrupt:
-    print("\n👋 Closing program.")
+    print("\n👋 Closing sender.")
     pygame.quit()
+
