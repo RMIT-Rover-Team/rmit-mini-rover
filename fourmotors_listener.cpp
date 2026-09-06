@@ -121,18 +121,25 @@ int main(void) {
                         if (axis_num == 1) current_forward_value = static_cast<int>(-axis_val * 100);
                         else if (axis_num == 0) current_turn_value = static_cast<int>(axis_val * 100);
 
-                        // Mix Arcade standard steering
-                        int left_speed  = current_forward_value + current_turn_value;
-                        int right_speed = current_forward_value - current_turn_value;
+                        // Explicit neutral stop: if both axes are dead-zoned to 0,
+                        // force every motor pin off directly rather than trusting
+                        // the mixer math to land exactly on 0/0.
+                        if (current_forward_value == 0 && current_turn_value == 0) {
+                            stopAllDriveMotors();
+                        } else {
+                            // Mix Arcade standard steering
+                            int left_speed  = current_forward_value + current_turn_value;
+                            int right_speed = current_forward_value - current_turn_value;
 
-                        left_speed  = std::max(-100, std::min(100, left_speed));
-                        right_speed = std::max(-100, std::min(100, right_speed));
+                            left_speed  = std::max(-100, std::min(100, left_speed));
+                            right_speed = std::max(-100, std::min(100, right_speed));
 
-                        // Write to all 4 corners
-                        driveMotorPair(LF_FWD, LF_BWD, left_speed);
-                        driveMotorPair(LR_FWD, LR_BWD, left_speed);
-                        driveMotorPair(RF_FWD, RF_BWD, right_speed);
-                        driveMotorPair(RR_FWD, RR_BWD, right_speed);
+                            // Write to all 4 corners
+                            driveMotorPair(LF_FWD, LF_BWD, left_speed);
+                            driveMotorPair(LR_FWD, LR_BWD, left_speed);
+                            driveMotorPair(RF_FWD, RF_BWD, right_speed);
+                            driveMotorPair(RR_FWD, RR_BWD, right_speed);
+                        }
                     }
                     else if (type == "BTN") {
                         size_t second_colon = msg.find(':', first_colon + 1);
@@ -145,26 +152,28 @@ int main(void) {
                             is_strafing = false;
                             stopAllDriveMotors();
                         }
-                        // Button B (1): Strafe Right (Full Max Power = 100)
+                        // Button B (1): "Strafe Right" -> now the standard LEFT turn
+                        // (mirror of the uploaded diagram: left side backward, right side forward)
                         else if (btn_num == 1) {
                             if (btn_state == 1) {
                                 is_strafing = true;
-                                driveMotorPair(LF_FWD, LF_BWD, 100);  // LF Forward
+                                driveMotorPair(LF_FWD, LF_BWD, -100); // LF Backward
                                 driveMotorPair(LR_FWD, LR_BWD, -100); // LR Backward
-                                driveMotorPair(RF_FWD, RF_BWD, -100); // RF Backward
+                                driveMotorPair(RF_FWD, RF_BWD, 100);  // RF Forward
                                 driveMotorPair(RR_FWD, RR_BWD, 100);  // RR Forward
                             } else {
                                 is_strafing = false;
                                 stopAllDriveMotors();
                             }
                         }
-                        // Button X (2): Strafe Left (Full Max Power = 100)
+                        // Button X (2): "Strafe Left" -> now the standard RIGHT turn
+                        // (matches uploaded diagram: left side forward, right side backward)
                         else if (btn_num == 2) {
                             if (btn_state == 1) {
                                 is_strafing = true;
-                                driveMotorPair(LF_FWD, LF_BWD, -100); // LF Backward
+                                driveMotorPair(LF_FWD, LF_BWD, 100);  // LF Forward
                                 driveMotorPair(LR_FWD, LR_BWD, 100);  // LR Forward
-                                driveMotorPair(RF_FWD, RF_BWD, 100);  // RF Forward
+                                driveMotorPair(RF_FWD, RF_BWD, -100); // RF Backward
                                 driveMotorPair(RR_FWD, RR_BWD, -100); // RR Backward
                             } else {
                                 is_strafing = false;
