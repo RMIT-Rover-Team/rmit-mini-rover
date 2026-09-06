@@ -3,9 +3,13 @@ import socket
 import sys
 import pygame
 
+from dotenv import load_dotenv
+
+load_dotenv() # Read the .env file
+
 # --- CONFIGURATION ---
-PI_IP = "10.37.229.48"  # Replace with your Pi's IP
-PI_PORT = 5005
+PI_IP = os.getenv("IP") 
+PI_PORT = int(os.getenv("PORT"))
 
 sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
 os.environ["SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS"] = "1"
