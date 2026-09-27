@@ -166,9 +166,9 @@ int main(void) {
                         if (forward_val == 0 && turn_val == 0) {
                             stopAllDriveMotors();
                         } else {
-                            int lf_speed = forward_val + turn_val;
+                            int lf_speed = forward_val - turn_val;
                             int lr_speed = forward_val + turn_val;
-                            int rf_speed = forward_val - turn_val;
+                            int rf_speed = forward_val + turn_val;
                             int rr_speed = forward_val - turn_val;
 
                             lf_speed = std::max(-100, std::min(100, lf_speed));
