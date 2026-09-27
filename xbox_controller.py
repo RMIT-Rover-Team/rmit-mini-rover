@@ -38,7 +38,6 @@ try:
         if controller:
             # Controller left joystick
             left_lr = controller.get_axis(0) # Left/Right
-            left_ud = controller.get_axis(1) # Up/Down
 
             # Controller right joystick
             right_lr = controller.get_axis(2) # 
@@ -46,7 +45,6 @@ try:
             
             # Deadzone handling to prevent stickdrift
             if abs(left_lr) < 0.15: left_lr = 0.0 
-            if abs(left_ud) < 0.15: left_ud = 0.0
             if abs(right_lr) < 0.15: right_lr = 0.0
             if abs(right_ud) < 0.15: right_ud = 0.0
 
@@ -64,7 +62,7 @@ try:
 
             # 3. Compile standard continuous packet
             # Format -> DATA:axis0:axis1:btnA:btnB:btnX:btnLB:btnRB:triggerLT:triggerRT
-            message = f"DATA:{left_lr:.2f}:{left_ud:.2f}:{right_lr:.2f}:{right_ud:.2f}:{btn_a}:{btn_b}:{btn_x}:{btn_y}:{bumper_l}:{bumper_r}:{trigger_l:.2f}:{trigger_r:.2f}"
+            message = f"DATA:{left_lr:.2f}:{right_lr:.2f}:{right_ud:.2f}:{btn_a}:{btn_b}:{btn_x}:{btn_y}:{bumper_l}:{bumper_r}:{trigger_l:.2f}:{trigger_r:.2f}"
             print(message)
             sock.sendto(message.encode(), (PI_IP, PI_PORT))
 
