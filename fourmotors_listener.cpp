@@ -165,12 +165,22 @@ int main(void) {
                         // STANDARD TANK STEERING CONSTRAINTS
                         if (forward_val == 0 && turn_val == 0) {
                             stopAllDriveMotors();
-                        } else {
-                            int lf_speed = forward_val - turn_val;
-                            int lr_speed = forward_val + turn_val;
-                            int rf_speed = forward_val + turn_val;
-                            int rr_speed = forward_val - turn_val;
-
+                        } 
+                        else {
+                            // FORWARD TURNING
+                            if (forward_val > 0) {
+                                int lf_speed = forward_val - turn_val;
+                                int lr_speed = forward_val + turn_val;
+                                int rf_speed = forward_val + turn_val;
+                                int rr_speed = forward_val - turn_val;
+                            }
+                            // REVERSE TURNING
+                            else if (forward_val < 0) {
+                                int lf_speed = forward_val + turn_val;
+                                int lr_speed = forward_val - turn_val;
+                                int rf_speed = forward_val - turn_val;
+                                int rr_speed = forward_val + turn_val;
+                            }
                             lf_speed = std::max(-100, std::min(100, lf_speed));
                             lr_speed = std::max(-100, std::min(100, lr_speed));
                             rf_speed = std::max(-100, std::min(100, rf_speed));
