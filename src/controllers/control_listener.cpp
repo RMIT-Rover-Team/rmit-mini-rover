@@ -7,6 +7,7 @@
 #include <cstring>
 #include <cstdio>
 #include <cmath>
+#include <csignal>
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
@@ -22,6 +23,13 @@ const int RR_FWD = 16; const int RR_BWD = 15; // Right Rear
 
 const std::vector<int> all_motor_pins = {23, 26, 24, 27, 1, 0, 16, 15};
 const std::vector<int> enable_pins = {2, 29, 28, 7, 9};
+
+// Set to 0 by SIGINT (Ctrl+C) / SIGTERM so the main loop can exit and clean up
+volatile sig_atomic_t running = 1;
+
+void handleSignal(int) {
+    running = 0;
+}
 
 void configurePwm() {
     for (int pin : all_motor_pins) {
@@ -68,6 +76,16 @@ int main(void) {
         return 1;
     }
 
+    // Install signal handlers. sa_flags = 0 (no SA_RESTART) so a blocked
+    // recvfrom() is interrupted and returns, letting the loop see running == 0.
+    struct sigaction sa;
+    std::memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = handleSignal;
+    sigemptyset(&sa.sa_mask);
+    sa.sa_flags = 0;
+    sigaction(SIGINT, &sa, nullptr);
+    sigaction(SIGTERM, &sa, nullptr);
+
     configurePwm();
     startEnablePins(enable_pins);
 
@@ -78,6 +96,8 @@ int main(void) {
 
     if ((server_fd = socket(AF_INET, SOCK_DGRAM, 0)) < 0) {
         std::cerr << "❌ Socket creation failed" << std::endl;
+        stopAllDriveMotors();
+        stopEnablePins(enable_pins);
         return 1;
     }
 
@@ -88,13 +108,16 @@ int main(void) {
 
     if (bind(server_fd, (const struct sockaddr *)&address, sizeof(address)) < 0) {
         std::cerr << "❌ Socket bind failed" << std::endl;
+        stopAllDriveMotors();
+        stopEnablePins(enable_pins);
+        close(server_fd);
         return 1;
     }
 
     std::cout << "📡 Custom Mecanum Strafe Receiver Active on Port " << PORT << "..." << std::endl;
 
     try {
-        while (true) {
+        while (running) {
             int len = recvfrom(server_fd, (char *)buffer, BUFFER_SIZE - 1, 0,
                                (struct sockaddr *)&client_address, &addr_len);
 
@@ -212,6 +235,7 @@ int main(void) {
     }
     catch (...) {}
 
+    std::cout << "🛑 Shutting down: motors stopped, enable pins OFF" << std::endl;
     stopAllDriveMotors();
     stopEnablePins(enable_pins);
     close(server_fd);
