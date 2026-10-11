@@ -11,6 +11,7 @@
 #include <unistd.h>
 #include <arpa/inet.h>
 #include <sys/socket.h>
+#include <sys/time.h>
 
 #define PORT 5005
 #define BUFFER_SIZE 1024
@@ -114,6 +115,12 @@ int main(void) {
         return 1;
     }
 
+    // Failsafe: if no packet arrives for 200 ms, recvfrom() times out and we stop the motors
+    struct timeval rx_timeout;
+    rx_timeout.tv_sec = 0;
+    rx_timeout.tv_usec = 200000;
+    setsockopt(server_fd, SOL_SOCKET, SO_RCVTIMEO, &rx_timeout, sizeof(rx_timeout));
+
     std::cout << "📡 Custom Mecanum Strafe Receiver Active on Port " << PORT << "..." << std::endl;
 
     try {
@@ -121,15 +128,22 @@ int main(void) {
             int len = recvfrom(server_fd, (char *)buffer, BUFFER_SIZE - 1, 0,
                                (struct sockaddr *)&client_address, &addr_len);
 
+            if (len <= 0) {
+                // Timeout (no data) or signal interruption: never keep driving on a stale command
+                stopAllDriveMotors();
+                continue;
+            }
+
             if (len > 0) {
                 buffer[len] = '\0';
                 std::string msg(buffer);
 
                 if (msg.rfind("DATA:", 0) == 0) {
                     float turn_stick = 0.0f, lr_camera_stick = 0.0f, ud_camera_stick = 0.0f, l_trg_rev = 0.0f, r_trg_acc = 0.0f;
+                    float left_ud_stick = 0.0f; // Left stick up/down: -1 = up (forward), +1 = down (reverse)
                     int btn_a = 0, btn_b = 0, btn_x = 0, btn_y = 0, l_bmp = 0, r_bmp = 0;
 
-                    std::sscanf(msg.c_str(), "DATA:%f:%f:%f:%d:%d:%d:%d:%d:%d:%f:%f",
+                    std::sscanf(msg.c_str(), "DATA:%f:%f:%f:%d:%d:%d:%d:%d:%d:%f:%f:%f",
                                 &turn_stick,
                                 &lr_camera_stick,
                                 &ud_camera_stick,
@@ -140,9 +154,14 @@ int main(void) {
                                 &l_bmp,
                                 &r_bmp,
                                 &l_trg_rev,
-                                &r_trg_acc);
+                                &r_trg_acc,
+                                &left_ud_stick);
 
-                    int forward_val = static_cast<int>((r_trg_acc - l_trg_rev) * 50);
+                    // Drive with the LEFT stick up/down (up is negative on the stick, so invert).
+                    // Triggers are no longer used for driving: they rest at -1.0 and caused creep.
+                    (void)l_trg_rev;
+                    (void)r_trg_acc;
+                    int forward_val = static_cast<int>(-left_ud_stick * 100);
                     int turn_val = static_cast<int>(turn_stick * 100); // Left: -1, Right: 1
 
                     int lr_camera = static_cast<int>(lr_camera_stick * 100);
@@ -196,27 +215,21 @@ int main(void) {
                             // Declared here so they stay in scope for the clamp and drive calls below
                             int lf_speed = 0, lr_speed = 0, rf_speed = 0, rr_speed = 0;
 
-                            // FORWARD TURNING
-                            if (forward_val > 0) {
-                                lf_speed = forward_val - turn_val;
-                                lr_speed = forward_val + turn_val;
-                                rf_speed = forward_val + turn_val;
-                                rr_speed = forward_val - turn_val;
-                            }
-                            // REVERSE TURNING
-                            else if (forward_val < 0) {
-                                lf_speed = forward_val + turn_val;
-                                lr_speed = forward_val - turn_val;
-                                rf_speed = forward_val - turn_val;
-                                rr_speed = forward_val + turn_val;
-                            }
-                            // PIVOT IN PLACE (triggers released, stick moved)
-                            else {
-                                lf_speed = turn_val;
-                                lr_speed = turn_val;
-                                rf_speed = -turn_val;
-                                rr_speed = -turn_val;
-                            }
+                            // Arcade mix: both wheels on a side get the same value.
+                            // Stick right (turn_val > 0): left side faster, right side slower,
+                            // so with no forward input the sides spin in opposite directions (pivot).
+                            int left_side  = forward_val + turn_val;
+                            int right_side = forward_val - turn_val;
+
+                            // If a side would exceed 100, scale both down together so the turn ratio is kept
+                            int peak = std::max(std::max(std::abs(left_side), std::abs(right_side)), 100);
+                            left_side  = left_side  * 100 / peak;
+                            right_side = right_side * 100 / peak;
+
+                            lf_speed = left_side;
+                            lr_speed = left_side;
+                            rf_speed = right_side;
+                            rr_speed = right_side;
 
                             lf_speed = std::max(-100, std::min(100, lf_speed));
                             lr_speed = std::max(-100, std::min(100, lr_speed));
