@@ -102,29 +102,59 @@ int main(void) {
                 std::string msg(buffer);
 
                 if (msg.rfind("DATA:", 0) == 0) {
-                    float turn_stick = 0.0f;
-                    float fwd_stick = 0.0f;
-                    int btn_a = 0, btn_b = 0, btn_x = 0;
+                    float turn_stick = 0.0f, lr_camera_stick = 0.0f, ud_camera_stick = 0.0f, l_trg_rev = 0.0f, r_trg_acc = 0.0f;
+                    int btn_a = 0, btn_b = 0, btn_x = 0, btn_y = 0, l_bmp = 0, r_bmp = 0;
 
-                    std::sscanf(msg.c_str(), "DATA:%f:%f:%d:%d:%d", &turn_stick, &fwd_stick, &btn_a, &btn_b, &btn_x);
+                    std::sscanf(msg.c_str(), "DATA:%f:%f:%f:%d:%d:%d:%d:%d:%d:%f:%f",
+                                    &turn_stick,
+                                    &lr_camera_stick,
+                                    &ud_camera_stick,
+                                    &btn_a,
+                                    &btn_b,
+                                    &btn_x,
+                                    &btn_y,
+                                    &l_bmp,
+                                    &r_bmp,
+                                    &l_trg_rev,
+                                    &r_trg_acc);
 
-                    int forward_val = static_cast<int>(-fwd_stick * 100);
-                    int turn_val = static_cast<int>(turn_stick * 100);
+                    int forward_val = static_cast<int>((r_trg_acc - l_trg_rev) * 50);
+                    int turn_val = static_cast<int>(turn_stick * 100); // Left: -1, Right: 1
 
+                    int lr_camera = static_cast<int>(lr_camera_stick * 100);
+                    int ud_camera = static_cast<int>(ud_camera_stick * 100);
+
+                    // BUTTONS: A B X Y
+                    // BRAKE
                     if (btn_a == 1) {
                         stopAllDriveMotors();
                         continue;
                     }
 
-                    // --- STRATEGIC MODE RESOLUTION MIXER ---
+                    // MISC 1
                     if (btn_b == 1) {
+
+                    }
+
+                    // MISC 2
+                    if (btn_x == 1) {
+
+                    }
+
+                    // MISC 3
+                    if (btn_y == 1) {
+
+                    }
+
+                    // --- STRATEGIC MODE RESOLUTION MIXER ---
+                    if (r_bmp == 1) {
                         // STRAFE RIGHT Configuration Request
                         driveMotorPair(LF_FWD, LF_BWD, -50);   // Top Left: Clockwise / Forward
                         driveMotorPair(LR_FWD, LR_BWD, 50);  // Bottom Left: Anti-Clockwise / Backward
                         driveMotorPair(RF_FWD, RF_BWD, -50);  // Top Right: Anti-Clockwise / Backward
                         driveMotorPair(RR_FWD, RR_BWD, 50);   // Bottom Right: Clockwise / Forward
                     }
-                    else if (btn_x == 1) {
+                    else if (l_bmp == 1) {
                         // STRAFE LEFT Configuration Request
                         driveMotorPair(LF_FWD, LF_BWD, 50);  // Top Left: Anti-Clockwise / Backward
                         driveMotorPair(LR_FWD, LR_BWD, -50);   // Bottom Left: Clockwise / Forward
@@ -135,21 +165,31 @@ int main(void) {
                         // STANDARD TANK STEERING CONSTRAINTS
                         if (forward_val == 0 && turn_val == 0) {
                             stopAllDriveMotors();
-                        } else {
-                            int lf_speed = forward_val - turn_val;
-                            int lr_speed = forward_val + turn_val;
-                            int rf_speed = forward_val + turn_val;
-                            int rr_speed = forward_val - turn_val;
-
+                        }
+                        else {
+                            // FORWARD TURNING
+                            if (forward_val > 0) {
+                                int lf_speed = forward_val - turn_val;
+                                int lr_speed = forward_val + turn_val;
+                                int rf_speed = forward_val + turn_val;
+                                int rr_speed = forward_val - turn_val;
+                            }
+                            // REVERSE TURNING
+                            else if (forward_val < 0) {
+                                int lf_speed = forward_val + turn_val;
+                                int lr_speed = forward_val - turn_val;
+                                int rf_speed = forward_val - turn_val;
+                                int rr_speed = forward_val + turn_val;
+                            }
                             lf_speed = std::max(-100, std::min(100, lf_speed));
                             lr_speed = std::max(-100, std::min(100, lr_speed));
                             rf_speed = std::max(-100, std::min(100, rf_speed));
                             rr_speed = std::max(-100, std::min(100, rr_speed));
 
-                            driveMotorPair(LF_FWD, LF_BWD, lf_speed);
-                            driveMotorPair(LR_FWD, LR_BWD, lr_speed);
-                            driveMotorPair(RF_FWD, RF_BWD, rf_speed);
-                            driveMotorPair(RR_FWD, RR_BWD, rr_speed);
+                            driveMotorPair(LF_FWD, LF_BWD, lf_speed); // Left Front
+                            driveMotorPair(LR_FWD, LR_BWD, lr_speed); // Left Rear
+                            driveMotorPair(RF_FWD, RF_BWD, rf_speed); // Right Front
+                            driveMotorPair(RR_FWD, RR_BWD, rr_speed); // Right Rear
                         }
                     }
                 }
