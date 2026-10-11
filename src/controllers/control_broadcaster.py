@@ -63,7 +63,7 @@ try:
             # 3. Compile standard continuous packet
             # Format -> DATA:axis0:axis1:btnA:btnB:btnX:btnLB:btnRB:triggerLT:triggerRT
             message = f"DATA:{left_lr:.2f}:{right_lr:.2f}:{right_ud:.2f}:{btn_a}:{btn_b}:{btn_x}:{btn_y}:{bumper_l}:{bumper_r}:{trigger_l:.2f}:{trigger_r:.2f}"
-            print(message)
+            # print(message) # DEBUG
             sock.sendto(message.encode(), (PI_IP, PI_PORT))
 
         clock.tick(60) # High-frequency 60Hz loop
