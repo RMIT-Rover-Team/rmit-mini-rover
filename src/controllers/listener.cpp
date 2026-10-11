@@ -105,12 +105,12 @@ int main(void) {
                     float turn_stick = 0.0f, lr_camera_stick = 0.0f, ud_camera_stick = 0.0f, l_trg_rev = 0.0f, r_trg_acc = 0.0f;
                     int btn_a = 0, btn_b = 0, btn_x = 0, btn_y = 0, l_bmp = 0, r_bmp = 0;
 
-                    std::sscanf(msg.c_str(), "DATA:%f:%f:%f:%d:%d:%d:%d:%d:%d:%f:%f",
-                                    &turn_stick,
-                                    &lr_camera_stick,
+                    std::sscanf(msg.c_str(), "DATA:%f:%f:%f:%d:%d:%d:%d:%d:%d:%f:%f", 
+                                    &turn_stick, 
+                                    &lr_camera_stick, 
                                     &ud_camera_stick,
                                     &btn_a,
-                                    &btn_b,
+                                    &btn_b, 
                                     &btn_x,
                                     &btn_y,
                                     &l_bmp,
@@ -133,17 +133,17 @@ int main(void) {
 
                     // MISC 1
                     if (btn_b == 1) {
-
+                        
                     }
 
                     // MISC 2
                     if (btn_x == 1) {
-
+                        
                     }
 
                     // MISC 3
                     if (btn_y == 1) {
-
+                        
                     }
 
                     // --- STRATEGIC MODE RESOLUTION MIXER ---
@@ -165,7 +165,7 @@ int main(void) {
                         // STANDARD TANK STEERING CONSTRAINTS
                         if (forward_val == 0 && turn_val == 0) {
                             stopAllDriveMotors();
-                        }
+                        } 
                         else {
                             // FORWARD TURNING
                             if (forward_val > 0) {

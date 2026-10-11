@@ -44,7 +44,7 @@ try:
             right_ud = controller.get_axis(3) #
 
             # Deadzone handling to prevent stickdrift
-            if abs(left_lr) < 0.15: left_lr = 0.0
+            if abs(left_lr) < 0.15: left_lr = 0.0 
             if abs(right_lr) < 0.15: right_lr = 0.0
             if abs(right_ud) < 0.15: right_ud = 0.0
 
