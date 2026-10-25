@@ -43,6 +43,13 @@ def pipeline(port, label):
     )
 
 
+def parse_announcement(data):
+    """Return {port: label} from a broadcaster announcement."""
+    # Older broadcasters sent just the label for each port; newer ones send {"label": ...}.
+    return {int(port): info if isinstance(info, str) else info["label"]
+            for port, info in json.loads(data)["cameras"].items()}
+
+
 ports = range(a.base_port, a.base_port + a.cameras)
 labels = {port: None for port in ports}  # latest name the broadcaster announced for each port
 procs = {}  # port -> (gst-launch process, label it was started with)
@@ -68,7 +75,7 @@ if not CAN_LABEL:
 while True:
     try:
         data, _ = announcements.recvfrom(65536)
-        announced = {int(port): label for port, label in json.loads(data)["cameras"].items()}
+        announced = parse_announcement(data)
         for port in ports:
             labels[port] = announced.get(port)
         for port, label in announced.items():
@@ -77,7 +84,7 @@ while True:
                 warned.add(port)
     except socket.timeout:
         pass
-    except (ValueError, KeyError, AttributeError):
+    except (ValueError, KeyError, AttributeError, TypeError):
         print("Ignoring a malformed camera announcement")
 
     for port in ports:

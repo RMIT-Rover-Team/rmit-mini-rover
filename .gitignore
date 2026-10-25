@@ -70,3 +70,5 @@ Testing/
 
 .env
 .venv
+# Downloaded model weights
+*.pt
