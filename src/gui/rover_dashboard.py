@@ -19,7 +19,10 @@ programs at a time, since they share the same ports.
     python src/gui/rover_dashboard.py --no-send       # watch only, never drive
 
 Keyboard (window focused): W/S drive, A/D turn, Q/E strafe, Space brake,
-hold Shift for full power. Click a camera to enlarge it. Esc quits.
+hold Shift for full power. M (or Y on the controller) switches manual /
+autonomous, N switches follow / explore, T picks what to follow, F picks the
+autonomy camera, O shows the distance overlay on it. Click a panel to fill the
+window, a camera to enlarge it.
 """
 import argparse
 import json
@@ -52,6 +55,13 @@ from autonomy.follower import with_overrides  # noqa: E402
 from autonomy.rover import CPP_NAMES, FORWARD_STICK, WHEELS, physical  # noqa: E402
 from pygame._sdl2 import controller as sdl_controller  # noqa: E402
 from autonomy.sim import SimWorld  # noqa: E402
+from autonomy.explorer import AVOID, CRUISE, Explorer  # noqa: E402
+from autonomy.explorer import NO_VISION as EXPLORE_NO_VISION  # noqa: E402
+try:
+    import numpy as np  # noqa: E402  (for obstacle perception from real camera frames)
+    from autonomy.perception import CameraGeometry, FloorFreeSpace  # noqa: E402
+except ImportError:
+    np = None
 
 
 def load_env():
@@ -93,6 +103,17 @@ p.add_argument("--follow-size", type=float, help="how big the person's box shoul
                "fraction of frame height; bigger = follow closer (default 0.65)")
 p.add_argument("--hfov", type=float, help="follow camera's horizontal field of view in degrees (default 66)")
 p.add_argument("--flip-x", action="store_true", help="the follow camera's image is mirrored")
+p.add_argument("--follow-latency", type=float,
+               help="seconds from a camera frame being taken to its YOLO detections arriving (default 0.35)")
+p.add_argument("--turn-rate", type=float,
+               help="degrees/second the rover turns on the spot at full turn (default 300; too high is safer than too low)")
+p.add_argument("--auto-mode", choices=["follow", "explore"], default="follow",
+               help="autonomy mode to start in: follow a target, or explore and avoid obstacles")
+p.add_argument("--target", default="person", help="what follow mode follows (any detector class, e.g. 'sports ball')")
+p.add_argument("--auto-cam-height", type=float, default=0.20, help="autonomy camera's height above the floor (m)")
+p.add_argument("--auto-horizon", type=float, default=0.5,
+               help="where the horizon sits in the autonomy camera's image, as a fraction from the top "
+                    "(0.5 = level camera; lower if it's tilted down)")
 a = p.parse_args()
 
 SENDING = bool(a.ip) and not a.no_send and not a.demo
@@ -103,6 +124,7 @@ CAM_FRAME_BYTES = CAM_W * CAM_H * 3
 CAPS = "application/x-rtp,media=video,encoding-name=H264,payload=96,clock-rate=90000"
 STALE_S, LOST_S = 1.0, 3.0
 HISTORY = 600  # motor history samples (10 s at 60 Hz)
+DEMO_DELAY = 0.3  # --demo: seconds from a simulated frame to its detections arriving
 DESIGN_W, DESIGN_H = 1600, 940  # window size (points) the layout is drawn for at scale 1
 
 # wiringPi pins from control_listener_d.cpp: (forward, backward)
@@ -110,6 +132,10 @@ DESIGN_W, DESIGN_H = 1600, 940  # window size (points) the layout is drawn for a
 # the C++ code's front is the real back, so each real wheel is a different C++ wheel (see rover.py).
 MOTORS = [(code, name, pins) for code, name, _, pins in WHEELS]
 MOTOR_CPP = [CPP_NAMES[k] for _, _, k, _ in WHEELS]  # the C++ name of each real wheel
+
+# Things follow mode can follow (COCO classes the YOLO models know); T or the TARGET button cycles them.
+TARGETS = ["person", "dog", "cat", "sports ball", "bottle", "cup", "chair", "backpack", "teddy bear"]
+clickables = []  # (rect, action) of the buttons drawn this frame; clicks on them don't expand panels
 
 # ---- Theme ----
 BG = (5, 9, 14)
@@ -362,9 +388,7 @@ class CameraFeed:
             return None
         key = (self._surface[0], size)
         if self._scaled[0] != key:
-            img = fast(pygame.transform.smoothscale(surf, size), alpha=False)
-            img.blit(scanlines(size), (0, 0))
-            self._scaled = (key, img)
+            self._scaled = (key, fast(pygame.transform.smoothscale(surf, size), alpha=False))
         return self._scaled[1]
 
     def stop(self):
@@ -373,50 +397,69 @@ class CameraFeed:
 
 
 class DemoFeed(CameraFeed):
-    """A fake camera that renders a moving floor grid from the commanded motion."""
+    """A simulated camera: renders the simulated world (floor, walls, obstacles, person) from the
+    simulated rover, through the same pinhole camera model the autonomy assumes."""
 
     demo = True
+    OBSTACLE_COLOURS = [(210, 120, 60), (70, 130, 200), (190, 170, 70), (150, 90, 170), (90, 170, 120),
+                        (200, 80, 90), (120, 140, 160)]
 
-    def __init__(self, port, label, facing):
+    def __init__(self, port, label, rear=False):
         super().__init__(port, receive=False)
-        self.label, self.facing = label, facing
-        self.dist = self.side = self.yaw = 0.0
+        self.label, self.rear = label, rear
         self.canvas = pygame.Surface((CAM_W, CAM_H))
         self.person_box = None  # simulated person's box (fractions of the frame), drawn into the picture
         self.last = 0.0
+        self.backdrop = None
 
-    def update(self, now, motion, dt):
-        vx, vy, w = motion
-        self.dist += self.facing * vy * dt * 0.04
-        self.side += self.facing * vx * dt * 1.6
-        self.yaw += self.facing * w * dt * 2.0
+    def update(self, now, world):
         if now - self.last < 1 / 30:
             return
         self.last = now
         c, wd, ht = self.canvas, CAM_W, CAM_H
-        horizon = int(ht * 0.42)
-        for y in range(0, horizon, 4):  # sky
-            t = y / horizon
-            c.fill((int(8 + 20 * t), int(16 + 34 * t), int(30 + 50 * t)), (0, y, wd, 4))
-        for y in range(horizon, ht, 4):  # floor
-            t = (y - horizon) / (ht - horizon)
-            c.fill((int(16 + 24 * t), int(20 + 18 * t), int(18 + 10 * t)), (0, y, wd, 4))
-        vp = (wd / 2 + math.sin(self.yaw * 0.02) * wd * 0.3, horizon)
-        for k in range(-12, 13):
-            x = wd / 2 + (k + (self.side / 40) % 1) * wd * 0.18
-            pygame.draw.aaline(c, (40, 120, 110), vp, (x, ht))
-        for k in range(12):
-            z = (k + (self.dist % 1)) / 12
-            y = horizon + (ht - horizon) * (z ** 2.2)
-            shade = int(40 + 100 * z)
-            aa_line(c, (20, shade, shade - 10), (0, y), (wd, y))
-        aa_line(c, (60, 160, 170), (0, horizon), (wd, horizon))
-        for n, (bx, size) in enumerate(((0.2, 60), (0.72, 90), (0.5, 40))):  # distant blocks
-            x = (bx * wd - math.sin(self.yaw * 0.02) * wd * 0.3 + self.side * 0.5 * (n + 1)) % (wd + 200) - 100
-            aa_rect(c, (24, 40, 58), (x, horizon - size, size * 0.8, size))
-            aa_rect(c, (40, 80, 100), (x, horizon - size, size * 0.8, size), 1)
+        horizon = int(ht * 0.5)  # the simulated camera is level
+        if self.backdrop is None:
+            self.backdrop = pygame.Surface((wd, ht))
+            for y in range(0, horizon, 4):  # sky / distant room
+                t = y / horizon
+                self.backdrop.fill((int(10 + 18 * t), int(16 + 30 * t), int(28 + 42 * t)), (0, y, wd, 4))
+            for y in range(horizon, ht, 4):  # floor
+                t = (y - horizon) / (ht - horizon)
+                self.backdrop.fill((int(34 + 30 * t), int(36 + 26 * t), int(38 + 20 * t)), (0, y, wd, 4))
+        c.blit(self.backdrop, (0, 0))
+        # Floor grid, 1 m squares, projected from the world
+        arena = 5
+        for k in range(-arena, arena + 1):
+            for line in (((k, -arena), (k, arena)), ((-arena, k), (arena, k))):
+                (x0, y0), (x1, y1) = line
+                prev = None
+                for n in range(41):
+                    t = n / 40
+                    q = world.project_point(x0 + (x1 - x0) * t, y0 + (y1 - y0) * t, 0.0, self.rear)
+                    pt = (q[0] * wd, q[1] * ht) if q else None
+                    if pt and prev and abs(pt[0] - prev[0]) < wd * 2:
+                        pygame.draw.aaline(c, (66, 128, 120), prev, pt)
+                    prev = pt
+        # Walls and obstacles, ray-cast per column
+        cols = world.view(self.rear, columns=160)
+        tan_v = world.tan_v
+        col_w = wd / len(cols)
+        for k, (depth, height, what) in enumerate(cols):
+            if not math.isfinite(depth) or depth <= 0.05:
+                continue
+            top = (0.5 - (height - 0.2) / depth / (2 * tan_v)) * ht
+            bottom = (0.5 + 0.2 / depth / (2 * tan_v)) * ht
+            base = (78, 86, 104) if what == "wall" else self.OBSTACLE_COLOURS[what % len(self.OBSTACLE_COLOURS)]
+            shade = max(0.35, min(1.0, 1.6 / (1 + depth * 0.5)))
+            colour = tuple(int(v * shade) for v in base)
+            c.fill(colour, (int(k * col_w), int(top), int(col_w) + 1, int(bottom - top) + 1))
+            c.fill(tuple(int(v * 0.6) for v in colour), (int(k * col_w), int(bottom) - 2, int(col_w) + 1, 3))
+        # The person, unless something nearer is in front of them
         if self.person_box:
-            draw_person(c, self.person_box)
+            right, fwd = world.relative(self.rear)
+            mid = int(max(0, min(len(cols) - 1, (self.person_box[0] + self.person_box[2]) / 2 * len(cols))))
+            if fwd < cols[mid][0] + 0.2:
+                draw_person(c, self.person_box)
         self.frame_time = now
         self.frame_id += 1
         self.frames += 1
@@ -872,21 +915,6 @@ def draw_header(surf, rect, st, now):
     pill(surf, (x, y), "INPUT", st["source"], src_color)
 
 
-_rings = {}
-
-
-def floor_rings(ch):
-    """Static rings under the rover, cached per size."""
-    if ch not in _rings:
-        ring = pygame.Surface((ch * 2, ch * 2), pygame.SRCALPHA)
-        step = max(1, int(ch * 0.14))
-        for k, rr in enumerate(range(int(ch * 0.98), int(ch * 0.55), -step)):
-            aa_circle(ring, (*CYAN, 14 + k * 4), (ch, ch), rr, u(1))
-        _rings.clear()
-        _rings[ch] = fast(ring)
-    return _rings[ch]
-
-
 def draw_rover(surf, rect, st, now):
     inner = panel(surf, rect, "DRIVE SYSTEM  //  4WD MECANUM", right="wiringPi softPWM 0-100")
     motors, phases = st["motors"], st["phases"]
@@ -900,13 +928,6 @@ def draw_rover(surf, rect, st, now):
     chassis.center = (cx, cy)
     ww, wh = int(cw * 0.30), int(ch * 0.36)
 
-    # Floor rings + radar sweep (drawn straight on, faded toward the panel colour)
-    surf.blit(floor_rings(ch), (cx - ch, cy - ch))
-    sweep = now * 1.4
-    for k in range(17, -1, -1):
-        ang = sweep - k * 0.03
-        aa_line(surf, lerp(PANEL, CYAN, max(0, 60 - k * 3) / 255), (cx, cy),
-                         (cx + math.cos(ang) * ch * 0.98, cy + math.sin(ang) * ch * 0.98), u(2))
 
     # Chassis
     aa_rect(surf, (16, 30, 44), chassis, border_radius=u(14))
@@ -1176,31 +1197,24 @@ def draw_telemetry(surf, rect, st, feeds, now):
 STATE_STYLE = {
     SEARCH: ("SEARCHING", AMBER), ACQUIRE: ("ACQUIRING", CYAN), TRACK: ("FOLLOWING", GREEN),
     LOST: ("TARGET LOST", AMBER), NO_VISION: ("NO VISION", RED),
+    CRUISE: ("EXPLORING", GREEN), AVOID: ("AVOIDING", AMBER),
 }
 
 
-def draw_autonomy(surf, rect, st, follower, now):
-    auto = st["control"] == "AUTO"
-    inner = panel(surf, rect, "AUTONOMY  //  PERSON FOLLOW", accent=VIOLET if auto else CYAN,
-                  right="ACTIVE" if auto else "STANDBY", right_color=VIOLET if auto else MUTED)
-    label, color = STATE_STYLE[follower.state]
-    if not auto:
-        label, color = "MANUAL", MUTED
-    pulse = 0.55 + 0.45 * math.sin(now * 5) if auto and follower.state in (SEARCH, LOST) else 1.0
-    text(surf, label, (inner.x, inner.y), 20, lerp(PANEL, color, pulse), bold=True, face="num")
-    since = now - follower.state_since
-    text(surf, f"{since:4.1f}s" if auto else "", (inner.right, inner.y + u(4)), 11, MUTED, anchor="topright")
-    reason = follower.reason if auto else f"would be: {STATE_STYLE[follower.state][0].lower()}  ·  {follower.reason}"
-    max_chars = max(10, int(inner.w / font(10).size("0")[0]))
-    text(surf, reason if len(reason) <= max_chars else reason[:max_chars - 1] + "…",
-         (inner.x, inner.y + u(28)), 10, TEXT if auto else MUTED)
+def chip(surf, label, colour, filled, action=None, size=10, anchor="topright", pos=None):
+    """A small rounded button; registers a click action if given. Returns its rect."""
+    w, h = font(size, True).size(label)
+    r = pygame.Rect(0, 0, w + u(16), h + u(4))
+    setattr(r, anchor, pos)
+    aa_rect(surf, colour if filled else PANEL_HI, r, border_radius=r.h // 2)
+    aa_rect(surf, colour, r, u(1), border_radius=r.h // 2)
+    text(surf, label, r.center, size, BG if filled else colour, bold=True, anchor="center")
+    if action is not None:
+        clickables.append((r, action))
+    return r
 
-    body = pygame.Rect(inner.x, inner.y + u(48), inner.w, inner.h - u(48) - u(16))
-    # Target radar: the follow camera's field of view, seen from above
-    radar_w = int(body.w * 0.46)
-    radius = int(min(radar_w * 0.92, body.h * 0.95))
-    origin = (body.x + radar_w // 2, body.bottom - u(4))
-    half = math.radians(follower.cfg.hfov_deg / 2)
+
+def radar_frame(surf, origin, radius, half):
     for frac in (1.0, 0.66, 0.33):
         r = radius * frac
         pts = [(origin[0] + math.sin(a_) * r, origin[1] - math.cos(a_) * r)
@@ -1208,49 +1222,122 @@ def draw_autonomy(surf, rect, st, follower, now):
         aa_lines(surf, EDGE if frac < 1 else CYAN_DIM, False, pts, u(1))
     for side in (-1, 1):
         aa_line(surf, CYAN_DIM, origin,
-                         (origin[0] + math.sin(side * half) * radius, origin[1] - math.cos(side * half) * radius), u(1))
-    db = math.atan(follower.cfg.turn_deadband * math.tan(half))  # "centred" band
-    band = [origin] + [(origin[0] + math.sin(a_) * radius, origin[1] - math.cos(a_) * radius)
-                       for a_ in (-db, -db / 2, 0, db / 2, db)]
-    aa_polygon(surf, lerp(PANEL, GREEN, 0.12), band)
-    if auto and follower.state == SEARCH:  # sweeping beam
-        ang = math.sin(now * 2.2) * half
-        aa_line(surf, AMBER, origin, (origin[0] + math.sin(ang) * radius, origin[1] - math.cos(ang) * radius), u(2))
-    target = follower.target if follower.target_visible(now) else None
-    if target is not None:
-        ang = math.radians(follower.bearing_deg())
-        closeness = min(1.0, target.h / max(0.05, follower.cfg.target_size))
-        r = radius * (1.05 - 0.75 * closeness)  # bigger box = closer to the rover
-        pos = (origin[0] + math.sin(ang) * r, origin[1] - math.cos(ang) * r)
-        goal = radius * (1.05 - 0.75)  # where the person should be: an arc across the field of view
-        aa_lines(surf, FAINT, False, [(origin[0] + math.sin(a_) * goal, origin[1] - math.cos(a_) * goal)
-                                               for a_ in [-half + 2 * half * k / 16 for k in range(17)]], u(1))
-        aa_line(surf, lerp(PANEL, GREEN, 0.6), origin, pos, u(1))
-        aa_circle(surf, lerp(PANEL, GREEN, 0.35), pos, u(11))
-        aa_circle(surf, GREEN, pos, u(6))
-    aa_polygon(surf, CYAN, [(origin[0], origin[1] - u(9)), (origin[0] - u(6), origin[1] + u(2)),
-                                     (origin[0] + u(6), origin[1] + u(2))])
+                (origin[0] + math.sin(side * half) * radius, origin[1] - math.cos(side * half) * radius), u(1))
 
-    # Readouts
+
+def draw_autonomy(surf, rect, st, follower, now):
+    auto = st["control"] == "AUTO"
+    exploring = st["auto_mode"] == "EXPLORE"
+    explorer = st["explorer"]
+    active = explorer if exploring else follower
+    accent = VIOLET if auto else CYAN
+    inner = panel(surf, rect, "AUTONOMY  //  " + ("EXPLORE" if exploring else "FOLLOW"), accent=accent,
+                  right="ACTIVE" if auto else "STANDBY", right_color=VIOLET if auto else MUTED)
+    label, color = STATE_STYLE.get(active.state, (active.state, TEXT))
+    if not auto:
+        label, color = "MANUAL", MUTED
+    pulse = 0.55 + 0.45 * math.sin(now * 5) if auto and active.state in (SEARCH, LOST, AVOID) else 1.0
+    text(surf, label, (inner.x, inner.y), 20, lerp(PANEL, color, pulse), bold=True, face="num")
+    # mode buttons
+    r_ = chip(surf, "EXPLORE", accent, exploring, ("mode", "EXPLORE"), pos=(inner.right, inner.y + u(2)))
+    chip(surf, "FOLLOW", accent, not exploring, ("mode", "FOLLOW"), pos=(r_.left - u(6), inner.y + u(2)))
+    reason = active.reason if auto else f"would be: {label_of(active.state).lower()}  ·  {active.reason}"
+    max_chars = max(10, int(inner.w / font(10).size("0")[0]))
+    text(surf, reason if len(reason) <= max_chars else reason[:max_chars - 1] + "…",
+         (inner.x, inner.y + u(28)), 10, TEXT if auto else MUTED)
+
+    body = pygame.Rect(inner.x, inner.y + u(48), inner.w, inner.h - u(48) - u(16))
+    radar_w = int(body.w * 0.46)
+    radius = int(min(radar_w * 0.92, body.h * 0.95))
+    origin = (body.x + radar_w // 2, body.bottom - u(4))
+    half = math.radians(follower.cfg.hfov_deg / 2)
+    cl = st["clearance"]
+    if exploring:
+        # Free space seen from above: how far the floor is clear in each direction
+        radar_frame(surf, origin, radius, half)
+        if cl is not None:
+            pts = []
+            for rng, b in zip(cl.ranges, cl.bearings()):
+                rr = radius * min(1.0, rng / cl.max_range)
+                pts.append((origin[0] + math.sin(math.radians(b)) * rr, origin[1] - math.cos(math.radians(b)) * rr))
+            aa_polygon(surf, lerp(PANEL, GREEN, 0.16), [origin] + pts)
+            ec = explorer.cfg
+            for (p0, p1), rng in zip(zip(pts, pts[1:]), cl.ranges):
+                col_ = RED if rng < ec.stop_dist else AMBER if rng < ec.slow_dist else GREEN
+                aa_line(surf, col_, p0, p1, u(2))
+            stop_r = radius * ec.stop_dist / cl.max_range
+            aa_lines(surf, lerp(PANEL, RED, 0.5), False, [(origin[0] + math.sin(a_) * stop_r,
+                                                          origin[1] - math.cos(a_) * stop_r)
+                                                         for a_ in [-half + 2 * half * k / 16 for k in range(17)]], u(1))
+            if explorer.best is not None and auto:
+                ang = math.radians(explorer.best)
+                arrow(surf, origin, (origin[0] + math.sin(ang) * radius * 0.8, origin[1] - math.cos(ang) * radius * 0.8),
+                      TEXT, 2, 8)
+        rows = [
+            ("CAMERA", f"{st['follow_port']}", TEXT),
+            ("OBSTACLES", (cl.source if cl else "none") , TEXT if cl else RED),
+            ("CLEAR AHEAD", f"{explorer.ahead:.1f} m" if explorer.ahead is not None else "—",
+             (RED if explorer.ahead < explorer.cfg.stop_dist else GREEN) if explorer.ahead is not None else MUTED),
+            ("HEADING", f"{explorer.best:+.0f}°" if explorer.best is not None else "—", TEXT),
+            ("STOPS AT", f"{explorer.cfg.stop_dist:.2f} m", MUTED),
+            ("TURN", f"{explorer.cmd.turn:+.2f}" if auto else "—", AMBER if auto and explorer.cmd.turn else MUTED),
+            ("DRIVE", f"{explorer.cmd.forward:+.2f}" if auto else "—",
+             speed_color(explorer.cmd.forward) if auto and explorer.cmd.forward else MUTED),
+        ]
+    else:
+        # Target radar: the follow camera's field of view, seen from above
+        radar_frame(surf, origin, radius, half)
+        db = math.radians(follower.cfg.aim_start_deg)  # "centred" band
+        band = [origin] + [(origin[0] + math.sin(a_) * radius, origin[1] - math.cos(a_) * radius)
+                           for a_ in (-db, -db / 2, 0, db / 2, db)]
+        aa_polygon(surf, lerp(PANEL, GREEN, 0.12), band)
+        if auto and follower.state == SEARCH:  # sweeping beam
+            ang = math.sin(now * 2.2) * half
+            aa_line(surf, AMBER, origin, (origin[0] + math.sin(ang) * radius, origin[1] - math.cos(ang) * radius), u(2))
+        target = follower.target if follower.target_visible(now) else None
+        goal = radius * (1.05 - 0.75)  # where the target should be: an arc across the field of view
+        aa_lines(surf, FAINT, False, [(origin[0] + math.sin(a_) * goal, origin[1] - math.cos(a_) * goal)
+                                      for a_ in [-half + 2 * half * k / 16 for k in range(17)]], u(1))
+        if target is not None:
+            ang = math.radians(follower.bearing_deg())
+            closeness = min(1.0, target.h / max(0.05, follower.goal_size()))
+            r = radius * (1.05 - 0.75 * closeness)  # bigger box = closer to the rover
+            pos = (origin[0] + math.sin(ang) * r, origin[1] - math.cos(ang) * r)
+            aa_line(surf, lerp(PANEL, GREEN, 0.6), origin, pos, u(1))
+            aa_circle(surf, lerp(PANEL, GREEN, 0.35), pos, u(11))
+            aa_circle(surf, GREEN, pos, u(6))
+        rows = [
+            ("CAMERA", f"{st['follow_port']}", TEXT),
+            ("TARGET", None, None),  # a button, drawn below
+            ("SEEN", f"{follower.people}", TEXT if follower.people else MUTED),
+            ("CONFIDENCE", f"{target.conf:.0%}" if target else "—", GREEN if target else MUTED),
+            ("BEARING", f"{follower.bearing_deg():+.0f}°" if target else "—", TEXT),
+            ("SIZE", (f"{target.h:.2f} / " if target else "— / ") + f"{follower.goal_size():.2f}", TEXT),
+            ("TURN", f"{follower.cmd.turn:+.2f}" if auto else "—", AMBER if auto and follower.cmd.turn else MUTED),
+            ("DRIVE", f"{follower.cmd.forward:+.2f}" if auto else "—",
+             speed_color(follower.cmd.forward) if auto and follower.cmd.forward else
+             (RED if follower.blocked is not None else MUTED)),
+        ]
+    aa_polygon(surf, CYAN, [(origin[0], origin[1] - u(9)), (origin[0] - u(6), origin[1] + u(2)),
+                            (origin[0] + u(6), origin[1] + u(2))])
     rx = body.x + radar_w + u(12)
-    rows = [
-        ("CAMERA", f"{st['follow_port']}", TEXT),
-        ("PEOPLE", f"{follower.people}", TEXT if follower.people else MUTED),
-        ("TARGET", f"{target.conf:.0%}" if target else "none", GREEN if target else MUTED),
-        ("BEARING", f"{follower.bearing_deg():+.0f}°" if target else "—", TEXT),
-        ("SIZE", f"{target.h:.2f} / {follower.cfg.target_size:.2f}" if target else
-         f"— / {follower.cfg.target_size:.2f}", TEXT),
-        ("TURN", f"{follower.cmd.turn:+.2f}" if auto else "—", AMBER if auto and follower.cmd.turn else MUTED),
-        ("DRIVE", f"{follower.cmd.forward:+.2f}" if auto else "—",
-         speed_color(follower.cmd.forward) if auto and follower.cmd.forward else MUTED),
-    ]
     line_h = min(u(20), body.h / len(rows))
     for n, (k, v, c) in enumerate(rows):
         y = body.y + n * line_h + line_h / 2
         text(surf, k, (rx, y), 10, MUTED, anchor="midleft")
-        text(surf, v, (inner.right, y), 12, c, bold=True, anchor="midright")
-    text(surf, "M/Y switch · stick, key or A takes over", (inner.centerx, inner.bottom + u(2)),
+        if k == "TARGET":
+            nxt = TARGETS[(TARGETS.index(follower.cfg.target_label) + 1) % len(TARGETS)] \
+                if follower.cfg.target_label in TARGETS else TARGETS[0]
+            chip(surf, f"{follower.cfg.target_label}  ▸", GREEN, False, ("target", nxt),
+                 anchor="midright", pos=(inner.right, y))
+        else:
+            text(surf, v, (inner.right, y), 12, c, bold=True, anchor="midright")
+    text(surf, "M auto · N mode · T target · F camera · O overlay", (inner.centerx, inner.bottom + u(2)),
          10, FAINT, anchor="midbottom")
+
+
+def label_of(state):
+    return STATE_STYLE.get(state, (state, TEXT))[0]
 
 
 def draw_history(surf, rect, history):
@@ -1388,11 +1475,6 @@ def draw_camera_tile(surf, tile, feed, now, focused, st=None):
             dim = pygame.Surface(fr.size, pygame.SRCALPHA)
             dim.fill((0, 0, 0, 120))
             surf.blit(dim, fr)
-        # crosshair
-        c = fr.center
-        for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-            aa_line(surf, CYAN, (c[0] + dx * u(8), c[1] + dy * u(8)), (c[0] + dx * u(18), c[1] + dy * u(18)),
-                             u(1))
         if st and feed.port == st["follow_port"]:
             draw_follow_overlay(surf, fr, st, now)
     else:
@@ -1418,6 +1500,13 @@ def draw_camera_tile(surf, tile, feed, now, focused, st=None):
     text(surf, label, (r.right + u(10), top_y), 11, TEXT, anchor="midleft")
     if status != "NO SIGNAL":
         text(surf, f"{feed.meter.rate(now):2d} FPS", (tile.right - u(10), top_y), 11, CYAN, bold=True, anchor="midright")
+    if st is not None:
+        chip_pos = (tile.right - u(8), tile.y + u(30))
+        if feed.port == st["follow_port"]:
+            r_ = chip(surf, "AUTONOMY CAM", VIOLET, st["control"] == "AUTO", pos=chip_pos)
+            chip(surf, "OVERLAY", CYAN, st["overlay"], ("overlay", None), pos=(r_.left - u(6), r_.top))
+        elif tile.collidepoint(st["mouse"]):
+            chip(surf, "USE FOR AUTONOMY", VIOLET, False, ("autocam", feed.port), pos=chip_pos)
 
     # Bottom bar
     if status != "NO SIGNAL" or feed.restarts:
@@ -1432,18 +1521,20 @@ def draw_camera_tile(surf, tile, feed, now, focused, st=None):
 
 
 def draw_follow_overlay(surf, fr, st, now):
-    """On the camera the autonomy steers by: the centring band and the person being followed."""
-    auto = st["control"] == "AUTO"
+    """On the camera the autonomy steers by. Normally just the target's box and a thin distance strip
+    along the bottom edge; with the overlay on (O or the OVERLAY button) also the free floor, the
+    centring band and the heading."""
     f = st["follower"]
-    band = f.cfg.turn_deadband * fr.w / 2
-    for x in (fr.centerx - band, fr.centerx + band):
-        for y in range(fr.top + u(30), fr.bottom - u(28), u(10)):
-            aa_line(surf, lerp((0, 0, 0), GREEN, 0.5), (x, y), (x, y + u(4)), u(1))
-    tag = pygame.Rect(0, 0, u(96), u(18))
-    tag.topright = (fr.right - u(8), fr.top + u(30))
-    aa_rect(surf, VIOLET if auto else PANEL_HI, tag, border_radius=u(9))
-    aa_rect(surf, VIOLET, tag, u(1), border_radius=u(9))
-    text(surf, "FOLLOW CAM", tag.center, 10, BG if auto else VIOLET, bold=True, anchor="center")
+    if st["overlay"]:
+        band = math.tan(math.radians(f.cfg.aim_start_deg)) / math.tan(math.radians(f.cfg.hfov_deg / 2)) * fr.w / 2
+        for x in (fr.centerx - band, fr.centerx + band) if st["auto_mode"] == "FOLLOW" else ():
+            for y in range(fr.top + u(30), fr.bottom - u(28), u(10)):
+                aa_line(surf, lerp((0, 0, 0), GREEN, 0.5), (x, y), (x, y + u(4)), u(1))
+        draw_free_space(surf, fr, st)
+    else:
+        draw_distance_strip(surf, fr, st)
+    if st["auto_mode"] == "EXPLORE":
+        return
     t = f.target if f.target_visible(now) else None
     if t is None:
         return
@@ -1465,18 +1556,54 @@ def draw_follow_overlay(surf, fr, st, now):
     surf.set_clip(clip)
 
 
-_scan = {}
+def draw_distance_strip(surf, fr, st):
+    """Distance to obstacles as a thin strip along the picture's bottom edge: one segment per direction,
+    red (close) / amber / green (clear), so the picture itself stays clean."""
+    cl = st["clearance"]
+    if cl is None:
+        return
+    ec = st["explorer"].cfg
+    n = len(cl.ranges)
+    h = max(3, u(4))
+    y = fr.bottom - u(23) - h  # just above the camera's bottom info bar
+    for k, rng in enumerate(cl.ranges):
+        col_ = RED if rng < ec.stop_dist else AMBER if rng < ec.slow_dist else GREEN
+        x0, x1 = fr.x + k * fr.w / n, fr.x + (k + 1) * fr.w / n
+        surf.fill(lerp((0, 0, 0), col_, 0.85), (int(x0), y, int(x1 - x0) + 1, h))
 
 
-def scanlines(size):
-    if size not in _scan:
-        s = pygame.Surface(size, pygame.SRCALPHA)
-        for y in range(0, size[1], u(3)):
-            aa_line(s, (0, 0, 0, 40), (0, y), (size[0], y), u(1))
-        if len(_scan) > 20:
-            _scan.clear()
-        _scan[size] = s
-    return _scan[size]
+_free_cache = {}
+
+
+def draw_free_space(surf, fr, st):
+    """Free floor the autonomy sees, drawn on the camera picture: shaded floor up to the first obstacle in
+    each direction, its edge coloured by distance, and (exploring) the direction it's heading."""
+    cl, geo = st["clearance"], st.get("geometry")
+    if cl is None or geo is None:
+        return
+    exploring = st["auto_mode"] == "EXPLORE"
+    ec = st["explorer"].cfg
+    key = (cl.time, fr.size, exploring)
+    img = _free_cache.get("img") if _free_cache.get("key") == key else None
+    if img is None:
+        img = pygame.Surface(fr.size, pygame.SRCALPHA)
+        n = len(cl.ranges)
+        pts = []
+        for k, rng in enumerate(cl.ranges):
+            y = min(1.0, max(geo.horizon, geo.distance_to_row(rng))) * fr.h
+            pts += [(k / n * fr.w, y), ((k + 1) / n * fr.w, y)]
+        if exploring:
+            pygame.draw.polygon(img, (*GREEN, 40), [(0, fr.h)] + pts + [(fr.w, fr.h)])
+        for k, rng in enumerate(cl.ranges):
+            col_ = RED if rng < ec.stop_dist else AMBER if rng < ec.slow_dist else GREEN
+            pygame.draw.line(img, (*col_, 230 if exploring else 150), pts[2 * k], pts[2 * k + 1], max(2, u(3)))
+        _free_cache.update(key=key, img=img)
+    surf.blit(img, fr.topleft)
+    best = st["explorer"].best
+    if exploring and best is not None and st["control"] == "AUTO":
+        half = math.tan(math.radians(cl.hfov_deg / 2))
+        x = fr.centerx + math.tan(math.radians(best)) / half * fr.w / 2
+        arrow(surf, (fr.centerx, fr.bottom - u(30)), (x, fr.bottom - u(110)), TEXT, 4, 16)
 
 
 # ---- Main ----
@@ -1562,7 +1689,7 @@ def main():
         log("no Pi address: add IP=... and PORT=... to .env or pass --ip", "error")
 
     if a.demo:
-        feeds = [DemoFeed(a.base_port, "pi imx708 (front)", 1), DemoFeed(a.base_port + 1, "usb 1.2 HD Webcam (rear)", -1)]
+        feeds = [DemoFeed(a.base_port, "pi imx708 (front)"), DemoFeed(a.base_port + 1, "usb 1.2 HD Webcam (rear)", rear=True)]
         feeds += [CameraFeed(a.base_port + n, receive=False) for n in (2, 3)]  # empty slots
     else:
         GST, problem = find_gst()
@@ -1587,32 +1714,97 @@ def main():
     st = {"motors": (0, 0, 0, 0), "phases": [0.0] * 4, "mode": "IDLE", "source": "NONE", "inputs": Inputs(),
           "operator": Inputs(), "operator_source": "NONE", "auto_cmd": None,
           "controller_name": None, "pkt_total": 0, "pkt_rate": 0, "send_error": None, "packet": "",
-          "gui_fps": 0.0, "res": "", "control": "MANUAL", "follow_port": None}
+          "gui_fps": 0.0, "res": "", "control": "MANUAL", "follow_port": None,
+          "auto_mode": a.auto_mode.upper(), "auto_cam": a.follow_cam, "clearance": None, "mouse": (0, 0),
+          "overlay": False}
     pixel_ratio = 1.0
     follower = PersonFollower(with_overrides(FollowConfig(), target_size=a.follow_size, hfov_deg=a.hfov,
-                                             flip_x=True if a.flip_x else None))
+                                             flip_x=True if a.flip_x else None, latency=a.follow_latency,
+                                             turn_rate=a.turn_rate))
+    follower.cfg.target_label = a.target
+    explorer = Explorer()
     world = SimWorld(hfov_deg=follower.cfg.hfov_deg) if a.demo else None
-    next_sim_detect = 0.0
+    geometry = (CameraGeometry(hfov_deg=follower.cfg.hfov_deg, height=a.auto_cam_height, horizon=a.auto_horizon)
+                if np is not None else None)
+    perception = FloorFreeSpace(geometry) if np is not None else None
+    next_sim_detect = next_sense = 0.0
+    demo_pending = deque()  # simulated detections waiting out the camera delay
+    clearance = None
     y_was_down = False
     toggle = a.auto
     last_follow_state = None
 
     def follow_feed():
-        if a.follow_cam:
-            return next((f for f in feeds if f.port == a.follow_cam), feeds[0])
+        """The camera the autonomy steers by: the one picked in the UI (or --follow-cam), else the Pi camera."""
+        if st["auto_cam"]:
+            return next((f for f in feeds if f.port == st["auto_cam"]), feeds[0])
         return next((f for f in feeds if f.label and f.label.startswith("pi")), feeds[0])
+
+    def describe_mode():
+        if st["auto_mode"] == "EXPLORE":
+            return "exploring and avoiding obstacles"
+        t_ = follower.cfg.target_label
+        return "following people" if t_ == "person" else f"following a {t_}"
 
     def set_control(mode, why=""):
         if mode == st["control"]:
             return
         st["control"] = mode
         if mode == "AUTO":
-            follower.engage(now)
-            if not a.demo:
-                ensure_detector(feeds)  # the autonomy needs YOLO
-            log(f"AUTONOMOUS mode: following people with camera {follow_feed().port}", "ok")
+            (explorer if st["auto_mode"] == "EXPLORE" else follower).engage(now)
+            if not a.demo and st["auto_mode"] == "FOLLOW":
+                ensure_detector(feeds)  # following needs YOLO
+            log(f"AUTONOMOUS mode: {describe_mode()} with camera {follow_feed().port}", "ok")
         else:
             log(f"MANUAL mode{': ' + why if why else ''}", "warn")
+
+    def set_auto_mode(mode):
+        if mode == st["auto_mode"]:
+            return
+        st["auto_mode"] = mode
+        if st["control"] == "AUTO":
+            (explorer if mode == "EXPLORE" else follower).engage(now)
+            if not a.demo and mode == "FOLLOW":
+                ensure_detector(feeds)
+        log(f"autonomy mode: {describe_mode()}", "ok")
+
+    def set_target(label):
+        follower.set_target(label, now)
+        if st["control"] == "AUTO" and st["auto_mode"] == "FOLLOW":
+            follower.engage(now)
+        log(f"follow target: {label}", "ok")
+
+    def set_auto_cam(port):
+        nonlocal perception, clearance
+        if port == follow_feed().port:
+            return
+        st["auto_cam"] = port
+        follower.reset(now)
+        explorer.reset(now)
+        perception = FloorFreeSpace(geometry) if np is not None else None  # new camera, new floor
+        clearance = None
+        if st["control"] == "AUTO":
+            (explorer if st["auto_mode"] == "EXPLORE" else follower).engage(now)
+        feed_ = follow_feed()
+        log(f"autonomy camera: {feed_.port}" + (f" ({feed_.label})" if feed_.label else ""), "ok")
+
+    def cycle_auto_cam():
+        live = [f for f in feeds if f.age(now) is not None and f.age(now) < STALE_S] or feeds
+        current = follow_feed()
+        order = sorted(live, key=lambda f: f.port)
+        later = [f for f in order if f.port > current.port]
+        set_auto_cam((later or order)[0].port)
+
+    def on_click(action):
+        kind, value = action
+        if kind == "mode":
+            set_auto_mode(value)
+        elif kind == "target":
+            set_target(value)
+        elif kind == "autocam":
+            set_auto_cam(value)
+        elif kind == "overlay":
+            st["overlay"] = not st["overlay"]
     expanded = None  # None or ("panel", name): the panel filling the screen
     cam_focus = None  # camera enlarged to fill the camera panel
     tiles = []  # (feed, rect) of the camera boxes last drawn
@@ -1642,6 +1834,15 @@ def main():
                 running = False
             elif event.type == pygame.KEYDOWN and event.key == pygame.K_m:
                 toggle = True
+            elif event.type == pygame.KEYDOWN and event.key == pygame.K_n:  # next autonomy mode
+                set_auto_mode("EXPLORE" if st["auto_mode"] == "FOLLOW" else "FOLLOW")
+            elif event.type == pygame.KEYDOWN and event.key == pygame.K_t:  # next follow target
+                k_ = TARGETS.index(follower.cfg.target_label) if follower.cfg.target_label in TARGETS else -1
+                set_target(TARGETS[(k_ + 1) % len(TARGETS)])
+            elif event.type == pygame.KEYDOWN and event.key == pygame.K_f:  # next autonomy camera
+                cycle_auto_cam()
+            elif event.type == pygame.KEYDOWN and event.key == pygame.K_o:  # distance overlay on the camera
+                st["overlay"] = not st["overlay"]
             elif event.type == pygame.JOYDEVICEADDED:
                 if sdl_controller.is_controller(event.device_index):
                     gc = sdl_controller.Controller(event.device_index)
@@ -1658,7 +1859,10 @@ def main():
             elif event.type == pygame.MOUSEBUTTONDOWN and event.button == 1:
                 pos = (event.pos[0] * pixel_ratio, event.pos[1] * pixel_ratio)  # points -> pixels
                 camera = next((f for f, r in tiles if r.collidepoint(pos)), None)
-                if expanded is None or expanded == ("panel", "cameras"):
+                control = next((act for r, act in clickables if r.collidepoint(pos)), None)
+                if control is not None:
+                    on_click(control)  # a button (mode, target, autonomy camera): don't expand anything
+                elif expanded is None or expanded == ("panel", "cameras"):
                     if camera is not None:
                         # A camera: enlarge it within the camera panel; click it again for all cameras.
                         cam_focus = None if cam_focus is not None else camera
@@ -1691,15 +1895,38 @@ def main():
         # The autonomy always looks (so the panel can show what it sees), but only drives in AUTO.
         feed = follow_feed()
         st["follow_port"] = feed.port
-        cmd = follower.update(now, feed.det_result)
-        settling = follower.state == NO_VISION and now - follower.state_since < 1.0
-        if st["control"] == "AUTO" and follower.state != last_follow_state and not settling:
-            messages = {SEARCH: ("searching for people", "info"), ACQUIRE: ("person spotted", "info"),
-                        TRACK: ("person found, following", "ok"), LOST: ("lost the person", "warn"),
-                        NO_VISION: ("no detections, stopped", "error")}
-            msg_text, level = messages[follower.state]
+        # Obstacles: free floor per direction, from the camera image (or the simulator in --demo)
+        if now >= next_sense:
+            next_sense = now + 1 / 15
+            if world is not None:
+                if feed.demo:
+                    clearance = world.clearance(now, rear=feed.rear)
+            elif perception is not None and feed.raw is not None and feed.age(now) < STALE_S:
+                rgb = np.frombuffer(feed.raw, np.uint8).reshape(CAM_H, CAM_W, 3)[:, :, ::-1]  # BGR -> RGB
+                dets = feed.det_result.detections if feed.det_result and now - feed.det_result.time < 0.5 else []
+                if st["auto_mode"] == "FOLLOW":  # the thing being followed isn't an obstacle
+                    dets = [d for d in dets if d.label != follower.cfg.target_label]
+                clearance = perception.estimate(rgb, now, dets)
+        st["clearance"] = clearance
+        follow_cmd = follower.update(now, feed.det_result, clearance)
+        explore_cmd = explorer.update(now, clearance)
+        exploring = st["auto_mode"] == "EXPLORE"
+        cmd = explore_cmd if exploring else follow_cmd
+        active = explorer if exploring else follower
+        no_vision = EXPLORE_NO_VISION if exploring else NO_VISION
+        settling = active.state == no_vision and now - active.state_since < 1.0
+        if st["control"] == "AUTO" and (st["auto_mode"], active.state) != last_follow_state and not settling:
+            target_name = "people" if follower.cfg.target_label == "person" else f"a {follower.cfg.target_label}"
+            messages = {SEARCH: (f"searching for {target_name}", "info"),
+                        ACQUIRE: (f"{follower.cfg.target_label} spotted", "info"),
+                        TRACK: (f"{follower.cfg.target_label} found, following", "ok"),
+                        LOST: (f"lost the {follower.cfg.target_label}", "warn"),
+                        NO_VISION: ("no detections, stopped", "error"),
+                        CRUISE: ("exploring", "ok"), AVOID: ("obstacle ahead, turning away", "warn"),
+                        EXPLORE_NO_VISION: ("no obstacle data, stopped", "error")}
+            msg_text, level = messages[active.state]
             log(f"autonomy: {msg_text}", level)
-            last_follow_state = follower.state
+            last_follow_state = (st["auto_mode"], active.state)
         if st["control"] != "AUTO":
             last_follow_state = None
 
@@ -1754,16 +1981,18 @@ def main():
         history.append(motors)
         motion = body_motion(motors)
         if world is not None:
-            # The simulated rover only moves under autonomy; in manual demo it stays parked.
-            world.step(motors if st["control"] == "AUTO" else (0, 0, 0, 0), dt)
+            world.step(motors, dt)
             feeds[0].person_box, feeds[1].person_box = world.project(), world.project(rear=True)
-            if now >= next_sim_detect:  # a 15 Hz "detector"
-                next_sim_detect = now + 1 / 15
-                feeds[0].det_result = DetectionResult(now, world.detect())
-                feeds[1].det_result = DetectionResult(now, world.detect(rear=True))
+            if now >= next_sim_detect:  # a 12 Hz "detector" whose results arrive 0.3 s late, like the real thing
+                next_sim_detect = now + 1 / 12
+                demo_pending.append((now + DEMO_DELAY, world.detect(), world.detect(rear=True)))
+            while demo_pending and demo_pending[0][0] <= now:
+                ready, front_dets, rear_dets = demo_pending.popleft()
+                feeds[0].det_result = DetectionResult(ready, front_dets)
+                feeds[1].det_result = DetectionResult(ready, rear_dets)
         for f in feeds:
             if f.demo:
-                f.update(now, motion if world is None or st["control"] == "AUTO" else (0, 0, 0), dt)
+                f.update(now, world)
         st["gui_fps"] = clock.get_fps()
 
         # ---- Layout ----
@@ -1828,6 +2057,10 @@ def main():
         full = pygame.Rect(m, top, W - 2 * m, body_h)
         mouse = pygame.mouse.get_pos()
         mouse = (mouse[0] * pixel_ratio, mouse[1] * pixel_ratio)
+        st["mouse"] = mouse if pygame.mouse.get_focused() else (-1, -1)
+        st["explorer"] = explorer
+        st["geometry"] = geometry
+        clickables.clear()
         hovering = False
         if expanded is None:
             for name, r in rects.items():
@@ -1835,7 +2068,9 @@ def main():
                 if name == "cameras":
                     tiles = result
             panel_rects = rects
-            if pygame.mouse.get_focused():
+            if any(r.collidepoint(mouse) for r, _ in clickables):
+                hovering = True  # over a button: hand cursor, no "expand" highlight
+            elif pygame.mouse.get_focused():
                 tile = next((r for _, r in tiles if r.collidepoint(mouse)), None)
                 name = next((n for n, r in rects.items() if r.collidepoint(mouse)), None)
                 if tile is not None:
@@ -1851,7 +2086,9 @@ def main():
             set_scale(base * max(1.0, min(1.8, full.w / source.w, full.h / source.h)))
             result = painters[what](full)
             tiles = result if what == "cameras" else []
-            if what == "cameras" and pygame.mouse.get_focused():
+            if any(r.collidepoint(mouse) for r, _ in clickables):
+                hovering = True
+            elif what == "cameras" and pygame.mouse.get_focused():
                 tile = next((r for _, r in tiles if r.collidepoint(mouse)), None)
                 if tile is not None:
                     hover_hint(screen, tile, "CLICK FOR ALL CAMERAS" if cam_focus else "CLICK TO ENLARGE")

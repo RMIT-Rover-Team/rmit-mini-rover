@@ -6,7 +6,7 @@
 - **Control input**: both sticks, the triggers, the bumpers and the A/B/X/Y buttons, live.
 - **Telemetry**: Pi target, packets sent and send rate, mixer mode, commanded body motion, cameras live, when the camera broadcaster was last heard, detection status, and the last packet exactly as sent.
 - **Cameras**: one box per camera, labelled with the name the broadcaster announces, with LIVE / STALE / NO SIGNAL, FPS, frame age and restart count. Click a camera to enlarge it.
-- **Autonomy**: manual / autonomous person-following mode, with its state, a target radar and its commands. See [../autonomy/README.md](../autonomy/README.md).
+- **Autonomy**: manual / autonomous, with two modes: follow a person (or any detected object), or explore and avoid obstacles. Shows the state, a radar of the target or free space, and its commands. See [../autonomy/README.md](../autonomy/README.md).
 - **Motor output history** for the last 10 seconds, and an **event log** (controller plugged in, cameras appearing, mode changes, errors, detections).
 
 It replaces `control_broadcaster_d.py` and `camera_listener.py` / `camera_vision.py`. It sends the same `DATA:` packets at 60 Hz, and it shows the motor outputs using the same mixer as `control_listener_d.cpp`. The motor numbers are what the Pi will do with the packet it's sent. They are not read back from the rover. Run only one of these programs at a time, because they use the same ports.
@@ -43,7 +43,7 @@ Then start `camera_broadcaster.py --host <laptop ip>` and `control_listener` on 
 | `--ip --port` | Pi address, instead of `.env` |
 | `--cameras --base-port --announce-port --latency` | same as the camera listener |
 | `--auto` | start in autonomous (person following) mode |
-| `--follow-cam --follow-size --hfov --flip-x` | autonomy settings, see the autonomy README |
+| `--auto-mode --target --follow-cam --follow-size --hfov --flip-x --auto-cam-height --auto-horizon --follow-latency --turn-rate` | autonomy settings, see the autonomy README |
 | `--size 1920x1080` | starting window size in points (default: fits your screen; the window can be resized) |
 | `--scale 1.25` | make all text and graphics bigger (or smaller, e.g. `0.9`) |
 | `--cam-width --cam-height` | size camera frames are decoded at (default 1280x720, the broadcaster's default) |
@@ -60,6 +60,6 @@ The rover diagram shows the **real** wheels. On this rover the end `control_list
 
 Xbox controller: left stick drives and turns, LB / RB strafe, A brakes. These are the same as the existing broadcaster.
 
-**M** (keyboard) or **Y** (controller) switches between manual and autonomous. In autonomous mode, any stick, drive key, bumper or A takes control back straight away.
+**M** (keyboard) or **Y** (controller) switches between manual and autonomous. **N** switches follow / explore, **T** changes what to follow, **F** changes the autonomy camera, and **O** shows or hides the distance overlay on it. You can also hover over any camera and click **USE FOR AUTONOMY**. In autonomous mode, any stick, drive key, bumper or A takes control back straight away.
 
 Keyboard (window focused, and it takes over from the controller while a key is held): W/S drive, A/D turn, Q/E strafe, Space brake. Keys drive at 60%; hold Shift for 100%. Esc quits, and on quit the dashboard sends a few brake packets so the rover stops straight away.
