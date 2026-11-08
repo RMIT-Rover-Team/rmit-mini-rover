@@ -50,7 +50,9 @@ Then start `camera_broadcaster.py --host <laptop ip>` and `control_listener` on 
 
 ## Controls
 
-Click any panel or camera to make it fill the window, and click again or press Esc to go back. Esc only quits when nothing is expanded.
+Click any panel to make it fill the window, and click again or press Esc to go back. Click a camera to enlarge it within the camera panel, and click it again for all the cameras. Esc steps back one level, and only quits when nothing is expanded.
+
+The control panel always shows what you're doing on the controller or keyboard, even in autonomous mode. While the autonomy drives, its stick command appears as a violet ring on the left stick.
 
 The controller is read through SDL's named controls (A, LB, left trigger and so on), so the buttons are right whatever order the system lists them in. Many Macs list an Xbox controller's axes and buttons differently from Windows. The old broadcaster's fixed numbers read LT as the right stick, the right stick's Y as LT, and View/Share as LB/RB. Controllers SDL doesn't know fall back to those raw numbers.
 

@@ -41,6 +41,8 @@ from pathlib import Path
 os.environ.setdefault("SDL_JOYSTICK_ALLOW_BACKGROUND_EVENTS", "1")
 os.environ.setdefault("PYGAME_HIDE_SUPPORT_PROMPT", "1")
 import pygame  # noqa: E402  (pip install pygame-ce)
+import pygame.freetype  # noqa: E402
+import pygame.gfxdraw  # noqa: E402
 
 REPO = Path(__file__).resolve().parents[2]
 sys.path.insert(0, str(REPO / "src"))
@@ -360,7 +362,9 @@ class CameraFeed:
             return None
         key = (self._surface[0], size)
         if self._scaled[0] != key:
-            self._scaled = (key, pygame.transform.smoothscale(surf, size))
+            img = fast(pygame.transform.smoothscale(surf, size), alpha=False)
+            img.blit(scanlines(size), (0, 0))
+            self._scaled = (key, img)
         return self._scaled[1]
 
     def stop(self):
@@ -405,12 +409,12 @@ class DemoFeed(CameraFeed):
             z = (k + (self.dist % 1)) / 12
             y = horizon + (ht - horizon) * (z ** 2.2)
             shade = int(40 + 100 * z)
-            pygame.draw.line(c, (20, shade, shade - 10), (0, y), (wd, y))
-        pygame.draw.line(c, (60, 160, 170), (0, horizon), (wd, horizon))
+            aa_line(c, (20, shade, shade - 10), (0, y), (wd, y))
+        aa_line(c, (60, 160, 170), (0, horizon), (wd, horizon))
         for n, (bx, size) in enumerate(((0.2, 60), (0.72, 90), (0.5, 40))):  # distant blocks
             x = (bx * wd - math.sin(self.yaw * 0.02) * wd * 0.3 + self.side * 0.5 * (n + 1)) % (wd + 200) - 100
-            pygame.draw.rect(c, (24, 40, 58), (x, horizon - size, size * 0.8, size))
-            pygame.draw.rect(c, (40, 80, 100), (x, horizon - size, size * 0.8, size), 1)
+            aa_rect(c, (24, 40, 58), (x, horizon - size, size * 0.8, size))
+            aa_rect(c, (40, 80, 100), (x, horizon - size, size * 0.8, size), 1)
         if self.person_box:
             draw_person(c, self.person_box)
         self.frame_time = now
@@ -431,11 +435,11 @@ def draw_person(c, box):
     if w < 2 or h < 4:
         return
     leg = (34, 44, 70)
-    pygame.draw.rect(c, leg, (x1 + w * 0.12, y1 + h * 0.52, w * 0.32, h * 0.48))
-    pygame.draw.rect(c, leg, (x1 + w * 0.56, y1 + h * 0.52, w * 0.32, h * 0.48))
-    pygame.draw.rect(c, (196, 84, 64), (x1 + w * 0.08, y1 + h * 0.17, w * 0.84, h * 0.38), border_radius=int(w * 0.15))
-    pygame.draw.rect(c, (170, 70, 54), (x1 - w * 0.06, y1 + h * 0.19, w * 0.16, h * 0.32), border_radius=int(w * 0.08))
-    pygame.draw.rect(c, (170, 70, 54), (x2 - w * 0.10, y1 + h * 0.19, w * 0.16, h * 0.32), border_radius=int(w * 0.08))
+    aa_rect(c, leg, (x1 + w * 0.12, y1 + h * 0.52, w * 0.32, h * 0.48))
+    aa_rect(c, leg, (x1 + w * 0.56, y1 + h * 0.52, w * 0.32, h * 0.48))
+    aa_rect(c, (196, 84, 64), (x1 + w * 0.08, y1 + h * 0.17, w * 0.84, h * 0.38), border_radius=int(w * 0.15))
+    aa_rect(c, (170, 70, 54), (x1 - w * 0.06, y1 + h * 0.19, w * 0.16, h * 0.32), border_radius=int(w * 0.08))
+    aa_rect(c, (170, 70, 54), (x2 - w * 0.10, y1 + h * 0.19, w * 0.16, h * 0.32), border_radius=int(w * 0.08))
     pygame.draw.ellipse(c, (224, 182, 150), (x1 + w * 0.28, y1, w * 0.44, h * 0.15))
 
 
@@ -524,6 +528,75 @@ def detector_loop(feeds):
 
 
 # ---- Drawing helpers ----
+
+# Smooth (anti-aliased) shapes. pygame.draw's plain circles, slanted lines and polygons are
+# stair-stepped; these use pygame-ce's anti-aliased primitives instead, including rounded
+# rectangles whose corners are anti-aliased quarter circles.
+
+def fast(surface, alpha=True):
+    """Surface in the window's pixel format (blits are much faster); unchanged if there's no window yet."""
+    try:
+        return surface.convert_alpha() if alpha else surface.convert()
+    except pygame.error:
+        return surface
+
+
+def aa_circle(surf, color, center, radius, width=0):
+    radius = int(round(radius))
+    if radius >= 1:
+        pygame.draw.aacircle(surf, color, (round(center[0]), round(center[1])), radius, int(width))
+
+
+def aa_line(surf, color, start, end, width=1):
+    pygame.draw.aaline(surf, color, start, end, max(1, int(width)))
+
+
+def aa_lines(surf, color, closed, points, width=1):
+    pts = list(points)
+    if len(pts) < 2:
+        return
+    if closed:
+        pts.append(pts[0])
+    width = max(1, int(width))
+    for p0, p1 in zip(pts, pts[1:]):
+        pygame.draw.aaline(surf, color, p0, p1, width)
+    if width >= 3 and len(pts) <= 64:  # round the joints of thick, short polylines
+        for pt in pts[1:-1]:
+            aa_circle(surf, color, pt, width / 2)
+
+
+def aa_polygon(surf, color, points, width=0):
+    if width:
+        aa_lines(surf, color, True, points, width)
+        return
+    pts = [(int(round(x)), int(round(y))) for x, y in points]
+    pygame.gfxdraw.filled_polygon(surf, pts, color)
+    pygame.gfxdraw.aapolygon(surf, pts, color)
+
+
+def aa_rect(surf, color, rect, width=0, border_radius=0):
+    rect = pygame.Rect(rect)
+    r = int(min(border_radius, rect.w // 2, rect.h // 2))
+    if r < 4 or (len(color) == 4 and color[3] < 255):  # corners this small look the same either way
+        return pygame.draw.rect(surf, color, rect, int(width), border_radius=int(border_radius))
+    width = int(width)
+    centers = {"draw_top_left": (rect.x + r, rect.y + r), "draw_top_right": (rect.right - r - 1, rect.y + r),
+               "draw_bottom_left": (rect.x + r, rect.bottom - r - 1),
+               "draw_bottom_right": (rect.right - r - 1, rect.bottom - r - 1)}
+    if width <= 0:
+        pygame.draw.rect(surf, color, (rect.x + r, rect.y, rect.w - 2 * r, rect.h))
+        pygame.draw.rect(surf, color, (rect.x, rect.y + r, rect.w, rect.h - 2 * r))
+        for flag, c in centers.items():
+            pygame.draw.aacircle(surf, color, c, r, 0, **{flag: True})
+    else:
+        pygame.draw.rect(surf, color, (rect.x + r, rect.y, rect.w - 2 * r, width))
+        pygame.draw.rect(surf, color, (rect.x + r, rect.bottom - width, rect.w - 2 * r, width))
+        pygame.draw.rect(surf, color, (rect.x, rect.y + r, width, rect.h - 2 * r))
+        pygame.draw.rect(surf, color, (rect.right - width, rect.y + r, width, rect.h - 2 * r))
+        for flag, c in centers.items():
+            pygame.draw.aacircle(surf, color, c, r, width, **{flag: True})
+    return rect
+
 #
 # All sizes below are written in points (the layout at 1600x940) and go through
 # u() / font(), which multiply by U: the display's pixel ratio (2 on a Retina
@@ -548,20 +621,68 @@ def u(v):
     return px if px or not v else (1 if v > 0 else -1)
 
 
-def font(size, bold=False):
-    key = (u(size), bold)
+# Typefaces by role: ui for labels and text, num for big numbers and status words, mono where
+# columns must line up. Each is (font file, face index in the collection); the first that exists
+# is used, else the system-font names after it (other platforms).
+SF, SF_MONO = "/System/Library/Fonts/SFNS.ttf", "/System/Library/Fonts/SFNSMono.ttf"
+AVENIR = "/System/Library/Fonts/Avenir Next.ttc"
+TYPEFACES = {
+    "ui": ([(SF, 5 << 16), (AVENIR, 5)], "sfns,helveticaneue,segoeui,arial,dejavusans"),  # SF Pro Medium
+    "ui_bold": ([(SF, 6 << 16), (AVENIR, 2)], "sfns,helveticaneue,segoeui,arial,dejavusans"),  # SF Pro Semibold
+    "num": ([(SF, 43 << 16), ("/System/Library/Fonts/Supplemental/DIN Alternate Bold.ttf", 0)],  # SF Pro Condensed Bold
+            "dinalternate,bahnschrift,arialnarrow,dejavusanscondensed"),
+    "mono": ([(SF_MONO, 3 << 16), ("/System/Library/Fonts/Menlo.ttc", 0)],  # SF Mono Medium
+             "menlo,consolas,dejavusansmono,monospace"),
+    "mono_bold": ([(SF_MONO, 4 << 16), ("/System/Library/Fonts/Menlo.ttc", 1)],  # SF Mono Semibold
+                  "menlo,consolas,dejavusansmono,monospace"),
+}
+
+
+class Face:
+    """One typeface at one pixel size: pygame.freetype for the exact weight, else pygame's SysFont."""
+
+    def __init__(self, role, px):
+        files, fallback = TYPEFACES[role]
+        self.ft = None
+        for path, index in files:
+            if os.path.exists(path):
+                try:
+                    self.ft = pygame.freetype.Font(path, px, font_index=index)
+                except (OSError, pygame.error):
+                    continue
+                self.ft.pad = True  # full ascent/descent, so strings line up whatever letters they have
+                self.ft.kerning = True
+                break
+        if self.ft is None:
+            self.sys = pygame.font.SysFont(fallback, px, bold=role.endswith("_bold") or role == "num")
+
+    def size(self, s):
+        return self.ft.get_rect(s).size if self.ft else self.sys.size(s)
+
+    def render(self, s, color):
+        return self.ft.render(s, color)[0] if self.ft else self.sys.render(s, True, color)
+
+
+UI_SIZE = 1.04  # the sans face reads a touch small next to the mono at the same size
+
+
+def font(size, bold=False, face="ui"):
+    role = face + "_bold" if bold and face in ("ui", "mono") else face
+    key = (role, u(size * UI_SIZE) if face == "ui" else u(size))
     if key not in _fonts:
-        _fonts[key] = pygame.font.SysFont("menlo,sfmono,consolas,dejavusansmono,monospace", key[0], bold=bold)
+        if not pygame.freetype.get_init():
+            pygame.freetype.init()
+        _fonts[key] = Face(role, key[1])
     return _fonts[key]
 
 
-def text(surf, s, pos, size=13, color=TEXT, bold=False, anchor="topleft"):
-    key = (s, u(size), color, bold)
+def text(surf, s, pos, size=13, color=TEXT, bold=False, anchor="topleft", face="ui"):
+    key = (s, u(size), color, bold, face)
     img = _text_cache.get(key)
     if img is None:
         if len(_text_cache) > 4000:
             _text_cache.clear()
-        img = _text_cache[key] = font(size, bold).render(s, True, color)
+        img = _text_cache[key] = fast(font(size, bold, face).render(s, color))
     r = img.get_rect(**{anchor: (int(pos[0]), int(pos[1]))})
     surf.blit(img, r)
     return r
@@ -576,17 +697,27 @@ def speed_color(v):
     return GREEN if v > 0 else AMBER if v < 0 else MUTED
 
 
+_glows = {}
+
+
 def glow(surf, rect, color, strength, radius=10):
-    """Soft halo around rect."""
-    if strength <= 0.02:
+    """Soft halo around rect (cached at 10 brightness steps)."""
+    level = min(10, int(strength * 10 + 0.5))
+    if level <= 0:
         return
     pad = u(14)
-    g = pygame.Surface((rect.w + pad * 2, rect.h + pad * 2), pygame.SRCALPHA)
-    for k in range(5, 0, -1):
-        alpha = int(strength * 26 * (6 - k))
-        grow = k * 2.5 * U
-        pygame.draw.rect(g, (*color, alpha), (pad - grow, pad - grow, rect.w + grow * 2, rect.h + grow * 2),
-                         width=u(3), border_radius=u(radius + k * 2))
+    key = (rect.size, color, level, radius, pad)
+    g = _glows.get(key)
+    if g is None:
+        g = pygame.Surface((rect.w + pad * 2, rect.h + pad * 2), pygame.SRCALPHA)
+        for k in range(5, 0, -1):
+            alpha = int(level / 10 * 26 * (6 - k))
+            grow = k * 2.5 * U
+            aa_rect(g, (*color, alpha), (pad - grow, pad - grow, rect.w + grow * 2, rect.h + grow * 2),
+                    width=u(3), border_radius=u(radius + k * 2))
+        if len(_glows) > 200:
+            _glows.clear()
+        g = _glows[key] = fast(g)
     surf.blit(g, (rect.x - pad, rect.y - pad))
 
 
@@ -594,20 +725,37 @@ def brackets(surf, rect, color, length=12, width=2):
     x0, y0, x1, y1 = rect.left, rect.top, rect.right - 1, rect.bottom - 1
     length, width = u(length), u(width)
     for (cx, cy, dx, dy) in ((x0, y0, 1, 1), (x1, y0, -1, 1), (x0, y1, 1, -1), (x1, y1, -1, -1)):
-        pygame.draw.line(surf, color, (cx, cy), (cx + dx * length, cy), width)
-        pygame.draw.line(surf, color, (cx, cy), (cx, cy + dy * length), width)
+        aa_line(surf, color, (cx, cy), (cx + dx * length, cy), width)
+        aa_line(surf, color, (cx, cy), (cx, cy + dy * length), width)
+
+
+# Panel frames don't change from frame to frame, so they're drawn once into the cached
+# background ("baked") and only redrawn when the layout, scale or a panel's look changes.
+# panel() records each frame it's asked for; frames already in the background are skipped.
+baked_frames = set()  # frames drawn into the current background
+wanted_frames = set()  # frames asked for this frame
+
+
+def panel_frame(surf, key):
+    (x, y, w, h), title, accent, _ = key
+    rect = pygame.Rect(x, y, w, h)
+    aa_rect(surf, PANEL, rect, border_radius=u(6))
+    aa_rect(surf, EDGE, rect, u(1), border_radius=u(6))
+    brackets(surf, rect, accent)
+    aa_rect(surf, accent, (rect.x + u(12), rect.y + u(11), u(3), u(13)))
+    text(surf, title, (rect.x + u(22), rect.y + u(9)), 13, TEXT, bold=True)
+    aa_line(surf, EDGE, (rect.x + u(10), rect.y + u(32)), (rect.right - u(10), rect.y + u(32)), u(1))
 
 
 def panel(surf, rect, title, accent=CYAN, right=None, right_color=MUTED):
     """Framed HUD panel; returns the content rect."""
-    pygame.draw.rect(surf, PANEL, rect, border_radius=u(6))
-    pygame.draw.rect(surf, EDGE, rect, u(1), border_radius=u(6))
-    brackets(surf, rect, accent)
-    pygame.draw.rect(surf, accent, (rect.x + u(12), rect.y + u(11), u(3), u(13)))
-    text(surf, title, (rect.x + u(22), rect.y + u(9)), 13, TEXT, bold=True)
+    rect = pygame.Rect(rect)
+    key = (tuple(rect), title, accent, round(U, 4))
+    wanted_frames.add(key)
+    if key not in baked_frames:
+        panel_frame(surf, key)
     if right:
         text(surf, right, (rect.right - u(14), rect.y + u(10)), 12, right_color, anchor="topright")
-    pygame.draw.line(surf, EDGE, (rect.x + u(10), rect.y + u(32)), (rect.right - u(10), rect.y + u(32)), u(1))
     return pygame.Rect(rect.x + u(12), rect.y + u(40), rect.w - u(24), rect.h - u(50))
 
 
@@ -616,9 +764,9 @@ def pill(surf, pos, label, value, color, anchor="topright"):
     w = font(11).size(label)[0] + font(13, True).size(value)[0] + u(44)
     r = pygame.Rect(0, 0, w, u(28))
     setattr(r, anchor, pos)
-    pygame.draw.rect(surf, PANEL_HI, r, border_radius=u(14))
-    pygame.draw.rect(surf, lerp(color, PANEL, 0.55), r, u(1), border_radius=u(14))
-    pygame.draw.circle(surf, color, (r.x + u(14), r.centery), u(4))
+    aa_rect(surf, PANEL_HI, r, border_radius=u(14))
+    aa_rect(surf, lerp(color, PANEL, 0.55), r, u(1), border_radius=u(14))
+    aa_circle(surf, color, (r.x + u(14), r.centery), u(4))
     lx = text(surf, label, (r.x + u(24), r.centery), 11, MUTED, anchor="midleft").right
     text(surf, value, (lx + u(8), r.centery), 13, TEXT, bold=True, anchor="midleft")
     return r
@@ -633,8 +781,8 @@ def arrow(surf, start, end, color, width=3, head=10):
         return
     ux, uy = (ex - sx) / length, (ey - sy) / length
     base = (ex - ux * head, ey - uy * head)
-    pygame.draw.line(surf, color, start, base, width)
-    pygame.draw.polygon(surf, color, [(ex, ey), (base[0] - uy * head * 0.6, base[1] + ux * head * 0.6),
+    aa_line(surf, color, start, base, width)
+    aa_polygon(surf, color, [(ex, ey), (base[0] - uy * head * 0.6, base[1] + ux * head * 0.6),
                                       (base[0] + uy * head * 0.6, base[1] - ux * head * 0.6)])
 
 
@@ -642,7 +790,7 @@ def triangle(surf, center, size, up, color):
     cx, cy = center
     size = u(size)
     s = size if up else -size
-    pygame.draw.polygon(surf, color, [(cx, cy - s), (cx - size, cy + s * 0.7), (cx + size, cy + s * 0.7)])
+    aa_polygon(surf, color, [(cx, cy - s), (cx - size, cy + s * 0.7), (cx + size, cy + s * 0.7)])
 
 
 def fmt_duration(s):
@@ -657,27 +805,27 @@ def draw_background(size):
     bg.fill(BG)
     step = u(32)
     for x in range(0, size[0], step):
-        pygame.draw.line(bg, GRID, (x, 0), (x, size[1]), u(1))
+        aa_line(bg, GRID, (x, 0), (x, size[1]), u(1))
     for y in range(0, size[1], step):
-        pygame.draw.line(bg, GRID, (0, y), (size[0], y), u(1))
+        aa_line(bg, GRID, (0, y), (size[0], y), u(1))
     vignette = pygame.Surface(size, pygame.SRCALPHA)
     for k in range(40):
-        pygame.draw.rect(vignette, (0, 0, 0, 5), (k * u(6), k * u(4), size[0] - k * u(12), size[1] - k * u(8)), u(8))
+        aa_rect(vignette, (0, 0, 0, 5), (k * u(6), k * u(4), size[0] - k * u(12), size[1] - k * u(8)), u(8))
     bg.blit(vignette, (0, 0))
-    return bg
+    return fast(bg, alpha=False)
 
 
 def draw_header(surf, rect, st, now):
-    pygame.draw.rect(surf, PANEL, rect)
-    pygame.draw.line(surf, CYAN_DIM, rect.bottomleft, rect.bottomright, u(1))
-    pygame.draw.line(surf, CYAN, (rect.x, rect.bottom), (rect.x + u(260), rect.bottom), u(2))
+    aa_rect(surf, PANEL, rect)
+    aa_line(surf, CYAN_DIM, rect.bottomleft, rect.bottomright, u(1))
+    aa_line(surf, CYAN, (rect.x, rect.bottom), (rect.x + u(260), rect.bottom), u(2))
     # Logo mark
     cx, cy = rect.x + u(34), rect.centery
-    pygame.draw.circle(surf, CYAN, (cx, cy), u(15), u(2))
-    pygame.draw.circle(surf, CYAN, (cx, cy), u(5))
+    aa_circle(surf, CYAN, (cx, cy), u(15), u(2))
+    aa_circle(surf, CYAN, (cx, cy), u(5))
     angle = now * 2
-    pygame.draw.line(surf, CYAN, (cx, cy), (cx + math.cos(angle) * u(15), cy + math.sin(angle) * u(15)), u(2))
-    text(surf, "RMIT MINI ROVER", (rect.x + u(60), rect.y + u(9)), 20, TEXT, bold=True)
+    aa_line(surf, CYAN, (cx, cy), (cx + math.cos(angle) * u(15), cy + math.sin(angle) * u(15)), u(2))
+    text(surf, "RMIT MINI ROVER", (rect.x + u(60), rect.y + u(9)), 20, TEXT, bold=True, face="num")
     text(surf, "GROUND STATION  //  DRIVE + VISION TELEMETRY", (rect.x + u(61), rect.y + u(34)), 11, MUTED)
 
     # Mode badge
@@ -686,10 +834,10 @@ def draw_header(surf, rect, st, now):
     badge = pygame.Rect(0, 0, u(220), u(38))
     badge.center = (rect.centerx - u(40), rect.centery)
     pulse = 0.5 + 0.5 * math.sin(now * 6) if mode == "BRAKE" else 1.0
-    pygame.draw.rect(surf, lerp(PANEL, color, 0.12 * pulse), badge, border_radius=u(6))
-    pygame.draw.rect(surf, color, badge, u(2), border_radius=u(6))
+    aa_rect(surf, lerp(PANEL, color, 0.12 * pulse), badge, border_radius=u(6))
+    aa_rect(surf, color, badge, u(2), border_radius=u(6))
     text(surf, "MODE", (badge.x + u(12), badge.centery), 11, MUTED, anchor="midleft")
-    text(surf, mode, (badge.right - u(14), badge.centery), 18, color, bold=True, anchor="midright")
+    text(surf, mode, (badge.right - u(14), badge.centery), 18, color, bold=True, anchor="midright", face="num")
     if a.demo:
         text(surf, "SIMULATION", (badge.centerx, badge.bottom + u(1)), 10, AMBER, bold=True, anchor="midtop")
 
@@ -699,12 +847,11 @@ def draw_header(surf, rect, st, now):
     cb = pygame.Rect(0, 0, u(196), u(38))
     cb.midright = (badge.left - u(10), rect.centery)
     glow_t = 0.5 + 0.5 * math.sin(now * 3) if auto else 0.0
-    pygame.draw.rect(surf, lerp(PANEL, ccol, 0.10 + 0.12 * glow_t), cb, border_radius=u(6))
-    pygame.draw.rect(surf, ccol, cb, u(2), border_radius=u(6))
+    aa_rect(surf, lerp(PANEL, ccol, 0.10 + 0.12 * glow_t), cb, border_radius=u(6))
+    aa_rect(surf, ccol, cb, u(2), border_radius=u(6))
     text(surf, "CONTROL", (cb.x + u(12), cb.centery), 11, MUTED, anchor="midleft")
     text(surf, "AUTONOMOUS" if auto else "MANUAL", (cb.right - u(14), cb.centery), 16, ccol, bold=True,
-         anchor="midright")
-    text(surf, "M / Y to switch", (cb.centerx, cb.bottom + u(1)), 10, FAINT, anchor="midtop")
+         anchor="midright", face="num")
 
     # Status chips, right to left
     x = rect.right - u(14)
@@ -734,9 +881,9 @@ def floor_rings(ch):
         ring = pygame.Surface((ch * 2, ch * 2), pygame.SRCALPHA)
         step = max(1, int(ch * 0.14))
         for k, rr in enumerate(range(int(ch * 0.98), int(ch * 0.55), -step)):
-            pygame.draw.circle(ring, (*CYAN, 14 + k * 4), (ch, ch), rr, u(1))
+            aa_circle(ring, (*CYAN, 14 + k * 4), (ch, ch), rr, u(1))
         _rings.clear()
-        _rings[ch] = ring
+        _rings[ch] = fast(ring)
     return _rings[ch]
 
 
@@ -758,35 +905,35 @@ def draw_rover(surf, rect, st, now):
     sweep = now * 1.4
     for k in range(17, -1, -1):
         ang = sweep - k * 0.03
-        pygame.draw.line(surf, lerp(PANEL, CYAN, max(0, 60 - k * 3) / 255), (cx, cy),
+        aa_line(surf, lerp(PANEL, CYAN, max(0, 60 - k * 3) / 255), (cx, cy),
                          (cx + math.cos(ang) * ch * 0.98, cy + math.sin(ang) * ch * 0.98), u(2))
 
     # Chassis
-    pygame.draw.rect(surf, (16, 30, 44), chassis, border_radius=u(14))
-    pygame.draw.rect(surf, CYAN_DIM, chassis, u(2), border_radius=u(14))
+    aa_rect(surf, (16, 30, 44), chassis, border_radius=u(14))
+    aa_rect(surf, CYAN_DIM, chassis, u(2), border_radius=u(14))
     deck = chassis.inflate(-cw * 0.28, -ch * 0.22)
-    pygame.draw.rect(surf, (12, 22, 33), deck, border_radius=u(8))
-    pygame.draw.rect(surf, EDGE, deck, u(1), border_radius=u(8))
+    aa_rect(surf, (12, 22, 33), deck, border_radius=u(8))
+    aa_rect(surf, EDGE, deck, u(1), border_radius=u(8))
     for k in range(1, 4):  # vents
         y = deck.bottom - k * u(7)
-        pygame.draw.line(surf, EDGE, (deck.x + u(10), y), (deck.right - u(10), y), u(1))
+        aa_line(surf, EDGE, (deck.x + u(10), y), (deck.right - u(10), y), u(1))
     # Front: camera mount + chevron
     cam = pygame.Rect(0, 0, cw * 0.34, u(12))
     cam.midtop = (cx, chassis.top + u(6))
-    pygame.draw.rect(surf, (30, 50, 66), cam, border_radius=u(3))
-    pygame.draw.circle(surf, CYAN, cam.center, u(4))
+    aa_rect(surf, (30, 50, 66), cam, border_radius=u(3))
+    aa_circle(surf, CYAN, cam.center, u(4))
     text(surf, "FRONT", (cx, chassis.top - u(22)), 11, CYAN, bold=True, anchor="midbottom")
     triangle(surf, (cx, chassis.top - u(12)), 6, True, CYAN)
     # Pi board
     pi = pygame.Rect(0, 0, cw * 0.42, ch * 0.2)
     pi.center = (cx, cy - ch * 0.26)
-    pygame.draw.rect(surf, (14, 48, 40), pi, border_radius=u(3))
-    pygame.draw.rect(surf, (40, 120, 90), pi, u(1), border_radius=u(3))
+    aa_rect(surf, (14, 48, 40), pi, border_radius=u(3))
+    aa_rect(surf, (40, 120, 90), pi, u(1), border_radius=u(3))
     text(surf, "Pi 4", pi.center, 10, (90, 200, 150), bold=True, anchor="center")
 
     # Commanded motion vector and spin
     hub = (cx, cy + ch * 0.14)
-    pygame.draw.circle(surf, EDGE, hub, int(cw * 0.32), u(1))
+    aa_circle(surf, EDGE, hub, int(cw * 0.32), u(1))
     k = cw * 0.32 / 100 * 1.6
     if math.hypot(vx, vy) > 1:
         arrow(surf, hub, (hub[0] + vx * k, hub[1] - vy * k), TEXT, 3, 9)
@@ -796,15 +943,15 @@ def draw_rover(surf, rect, st, now):
         start_a = math.pi / 2
         pts = [(hub[0] + math.cos(start_a - t * sweep_a / 24) * r, hub[1] - math.sin(start_a - t * sweep_a / 24) * r)
                for t in range(25)]
-        pygame.draw.lines(surf, AMBER, False, pts, u(3))
+        aa_lines(surf, AMBER, False, pts, u(3))
         end_a = start_a - sweep_a
         ex, ey = pts[-1]
         d = 1 if w > 0 else -1  # clockwise tangent
         tx, ty = math.sin(end_a) * d, math.cos(end_a) * d
         h1, h2 = u(9), u(5)
-        pygame.draw.polygon(surf, AMBER, [(ex + tx * h1, ey + ty * h1), (ex - ty * h2, ey + tx * h2),
+        aa_polygon(surf, AMBER, [(ex + tx * h1, ey + ty * h1), (ex - ty * h2, ey + tx * h2),
                                           (ex + ty * h2, ey - tx * h2)])
-    pygame.draw.circle(surf, CYAN, hub, u(4))
+    aa_circle(surf, CYAN, hub, u(4))
 
     # Wheels + gauges
     off = u(6)
@@ -835,15 +982,19 @@ def draw_rover(surf, rect, st, now):
         anchor = "topright" if side < 0 else "topleft"
         by = gauge.top
         text(surf, f"{code}  {name}", (bx, by), 11, MOTOR_COLORS[idx], bold=True, anchor=anchor)
-        text(surf, f"{v:+4d}%", (bx, by + u(16)), 30, col if v else FAINT, bold=True, anchor=anchor)
+        text(surf, f"{v:+d}%", (bx, by + u(16)), 32, col if v else FAINT, bold=True, anchor=anchor, face="num")
         state = "FORWARD" if v > 0 else "REVERSE" if v < 0 else "STOPPED"
-        text(surf, state, (bx, by + u(54)), 11, col if v else MUTED, bold=True, anchor=anchor)
+        sr = text(surf, state, (bx, by + u(54)), 11, col if v else MUTED, bold=True, anchor=anchor)
+        cpp = f"C++ {MOTOR_CPP[idx]}"  # which wheel this is in control_listener_d.cpp
+        if side < 0:
+            text(surf, cpp, (sr.left - u(8), sr.centery), 10, FAINT, anchor="midright")
+        else:
+            text(surf, cpp, (sr.right + u(8), sr.centery), 10, FAINT, anchor="midleft")
         fwd_pwm, bwd_pwm = (abs(v), 0) if v > 0 else (0, abs(v))
-        text(surf, f"PIN {pins[0]:>2} FWD  PWM {fwd_pwm:3d}", (bx, by + u(72)), 11,
-             GREEN if fwd_pwm else MUTED, anchor=anchor)
-        text(surf, f"C++ {MOTOR_CPP[idx]} wheel", (bx, by + u(103)), 10, FAINT, anchor=anchor)
-        text(surf, f"PIN {pins[1]:>2} BWD  PWM {bwd_pwm:3d}", (bx, by + u(87)), 11,
-             AMBER if bwd_pwm else MUTED, anchor=anchor)
+        text(surf, f"PIN {pins[0]:>2} FWD  PWM {fwd_pwm:3d}", (bx, by + u(72)), 10,
+             GREEN if fwd_pwm else MUTED, anchor=anchor, face="mono")
+        text(surf, f"PIN {pins[1]:>2} BWD  PWM {bwd_pwm:3d}", (bx, by + u(87)), 10,
+             AMBER if bwd_pwm else MUTED, anchor=anchor, face="mono")
 
     # Footer strip: motion summary
     fy = inner.bottom - u(18)
@@ -853,14 +1004,14 @@ def draw_rover(surf, rect, st, now):
     for n, (label, value) in enumerate(items):
         x = inner.x + seg * n + seg / 2
         r = text(surf, label, (x - u(4), fy), 11, MUTED, anchor="midright")
-        text(surf, value, (r.right + u(8), fy), 14, TEXT, bold=True, anchor="midleft")
+        text(surf, value, (r.right + u(8), fy), 14, TEXT, bold=True, anchor="midleft", face="num")
     bar = pygame.Rect(inner.x, fy + u(12), inner.w, u(3))
-    pygame.draw.rect(surf, FAINT, bar)
-    pygame.draw.rect(surf, lerp(CYAN, RED, effort / 100), (bar.x, bar.y, bar.w * effort / 100, bar.h))
+    aa_rect(surf, FAINT, bar)
+    aa_rect(surf, lerp(CYAN, RED, effort / 100), (bar.x, bar.y, bar.w * effort / 100, bar.h))
 
 
 def draw_wheel(surf, rect, v, phase, slant):
-    pygame.draw.rect(surf, (14, 20, 28), rect, border_radius=u(7))
+    aa_rect(surf, (14, 20, 28), rect, border_radius=u(7))
     clip = surf.get_clip()
     surf.set_clip(rect.inflate(-u(4), -u(4)))
     spacing = 9 * U
@@ -869,16 +1020,16 @@ def draw_wheel(surf, rect, v, phase, slant):
     dy = rect.w * 0.8 * slant
     for k in range(-int(rect.w / spacing) - 3, int(rect.h / spacing) + int(rect.w / spacing) + 3):
         y = rect.top + k * spacing + offset
-        pygame.draw.line(surf, color, (rect.left, y), (rect.right, y + dy), u(3))
+        aa_line(surf, color, (rect.left, y), (rect.right, y + dy), u(3))
     surf.set_clip(clip)
-    pygame.draw.rect(surf, speed_color(v) if v else EDGE, rect, u(2), border_radius=u(7))
-    pygame.draw.line(surf, (60, 80, 96), (rect.centerx, rect.top + u(4)), (rect.centerx, rect.bottom - u(4)), u(1))
+    aa_rect(surf, speed_color(v) if v else EDGE, rect, u(2), border_radius=u(7))
+    aa_line(surf, (60, 80, 96), (rect.centerx, rect.top + u(4)), (rect.centerx, rect.bottom - u(4)), u(1))
 
 
 def draw_vgauge(surf, rect, v):
     rect = pygame.Rect(rect)
-    pygame.draw.rect(surf, (8, 13, 20), rect, border_radius=u(3))
-    pygame.draw.rect(surf, EDGE, rect, u(1), border_radius=u(3))
+    aa_rect(surf, (8, 13, 20), rect, border_radius=u(3))
+    aa_rect(surf, EDGE, rect, u(1), border_radius=u(3))
     segments = 10
     pad = u(3)
     half = (rect.h - pad * 2) / 2
@@ -892,52 +1043,70 @@ def draw_vgauge(surf, rect, v):
             seg = pygame.Rect(rect.x + pad, 0, rect.w - pad * 2, max(1, seg_h - u(2)))
             seg.centery = int(mid - sign * (k + 0.5) * seg_h)
             fill = lerp((16, 24, 32), lerp(col, RED, k / segments * 0.5), 0.15 + 0.85 * on) if on else (16, 24, 32)
-            pygame.draw.rect(surf, fill, seg, border_radius=u(1))
-    pygame.draw.line(surf, TEXT, (rect.x - u(3), mid), (rect.right + u(2), mid), u(1))
+            aa_rect(surf, fill, seg, border_radius=u(1))
+    aa_line(surf, TEXT, (rect.x - u(3), mid), (rect.right + u(2), mid), u(1))
 
 
 def draw_controller(surf, rect, st):
-    i = st["inputs"]
-    name = st["controller_name"] or "none"
-    inner = panel(surf, rect, "CONTROL INPUT", right=name[:28])
+    """The operator's controller (or keyboard) as it is right now, in both modes. In autonomous mode
+    the autonomy's own stick command is shown too, in violet, so it's clear who is driving."""
+    i = st["operator"]
+    auto = st["control"] == "AUTO"
+    cmd = st["auto_cmd"]  # (turn, forward) the autonomy is sending, or None
+    inner = panel(surf, rect, "CONTROL INPUT", accent=VIOLET if auto else CYAN,
+                  right=(st["controller_name"] or st["operator_source"].lower())[:28])
     r = int(min(inner.w * 0.14, inner.h * 0.2))
     top = inner.y + u(4)
     stick_y = top + u(50) + r
     lc = (inner.x + r + u(16), stick_y)
     rc = (inner.right - r - u(16), stick_y)
 
-    for center, (sx, sy), label, sub, (trig, bump, tname, bname) in (
-            (lc, (i.lx, i.ly * FORWARD_STICK), "L-STICK", "drive / turn", (i.lt, i.lb, "LT", "LB  STRAFE L")),
-            (rc, (i.rx, i.ry), "R-STICK", "camera (reserved)", (i.rt, i.rb, "RT", "RB  STRAFE R"))):
+    for side, center, (sx, sy), label, sub, (trig, bump, tname, bname) in (
+            ("L", lc, (i.lx, i.ly * FORWARD_STICK), "L-STICK", "drive / turn", (i.lt, i.lb, "LT", "LB  STRAFE L")),
+            ("R", rc, (i.rx, i.ry), "R-STICK", "camera (reserved)", (i.rt, i.rb, "RT", "RB  STRAFE R"))):
         # trigger bar + bumper
         tb = pygame.Rect(0, 0, r * 2, u(6))
         tb.midtop = (center[0], top)
-        pygame.draw.rect(surf, FAINT, tb, border_radius=u(3))
+        aa_rect(surf, FAINT, tb, border_radius=u(3))
         fill = (trig + 1) / 2
-        pygame.draw.rect(surf, CYAN, (tb.x, tb.y, tb.w * fill, tb.h), border_radius=u(3))
+        if fill > 0.01:
+            aa_rect(surf, CYAN, (tb.x, tb.y, max(u(6), tb.w * fill), tb.h), border_radius=u(3))
         text(surf, tname, (tb.left - u(6), tb.centery), 10, MUTED, anchor="midright")
         bb = pygame.Rect(0, 0, max(r * 2, font(10, True).size(bname)[0] + u(18)), u(20))
         bb.midtop = (center[0], top + u(13))
-        pygame.draw.rect(surf, VIOLET if bump else PANEL_HI, bb, border_radius=u(10))
-        pygame.draw.rect(surf, VIOLET if bump else EDGE, bb, u(1), border_radius=u(10))
+        aa_rect(surf, VIOLET if bump else PANEL_HI, bb, border_radius=u(10))
+        aa_rect(surf, VIOLET if bump else EDGE, bb, u(1), border_radius=u(10))
         text(surf, bname, bb.center, 10, BG if bump else MUTED, bold=True, anchor="center")
-        # stick
-        pygame.draw.circle(surf, (8, 14, 22), center, r)
-        pygame.draw.circle(surf, EDGE, center, r, u(1))
-        pygame.draw.circle(surf, FAINT, center, int(r * DEADZONE), u(1))
-        pygame.draw.line(surf, FAINT, (center[0] - r, center[1]), (center[0] + r, center[1]), u(1))
-        pygame.draw.line(surf, FAINT, (center[0], center[1] - r), (center[0], center[1] + r), u(1))
-        knob = (center[0] + sx * (r - u(8)), center[1] - sy * (r - u(8)))  # sy: + = stick pushed up
+        # stick well
+        aa_circle(surf, (8, 14, 22), center, r)
+        aa_circle(surf, lerp(EDGE, VIOLET, 0.5) if auto and side == "L" else EDGE, center, r, u(1))
+        aa_circle(surf, FAINT, center, int(r * DEADZONE), u(1))
+        aa_line(surf, FAINT, (center[0] - r, center[1]), (center[0] + r, center[1]), u(1))
+        aa_line(surf, FAINT, (center[0], center[1] - r), (center[0], center[1] + r), u(1))
+        reach = r - u(8)
+        # what the autonomy is commanding (left stick only): a violet ring
+        if auto and side == "L" and cmd is not None:
+            ak = (center[0] + cmd[0] * reach, center[1] - cmd[1] * reach)
+            if cmd[0] or cmd[1]:
+                aa_line(surf, lerp(PANEL, VIOLET, 0.7), center, ak, u(2))
+            aa_circle(surf, VIOLET, ak, u(10), u(3))
+        # where the operator's stick is
+        knob = (center[0] + sx * reach, center[1] - sy * reach)  # sy: + = stick pushed up
         active = sx or sy
         if active:
-            pygame.draw.line(surf, CYAN_DIM, center, knob, u(2))
-        pygame.draw.circle(surf, CYAN if active else MUTED, knob, u(8))
-        pygame.draw.circle(surf, BG, knob, u(3))
+            aa_line(surf, CYAN_DIM, center, knob, u(2))
+        aa_circle(surf, CYAN if active else MUTED, knob, u(7))
+        aa_circle(surf, BG, knob, u(3))
         text(surf, label, (center[0], center[1] + r + u(8)), 11, TEXT, bold=True, anchor="midtop")
-        text(surf, f"X{sx:+.2f} UP{sy:+.2f}", (center[0], center[1] + r + u(23)), 11, MUTED, anchor="midtop")
-        text(surf, sub, (center[0], center[1] + r + u(38)), 10, FAINT, anchor="midtop")
+        text(surf, f"X{sx:+.2f} UP{sy:+.2f}", (center[0], center[1] + r + u(23)), 10, MUTED, anchor="midtop",
+             face="mono")
+        if auto and side == "L" and cmd is not None:
+            text(surf, f"AUTO T{cmd[0]:+.2f} F{cmd[1]:+.2f}", (center[0], center[1] + r + u(37)), 10, VIOLET,
+                 bold=True, anchor="midtop", face="mono")
+        else:
+            text(surf, sub, (center[0], center[1] + r + u(38)), 10, FAINT, anchor="midtop")
 
-    # Face buttons
+    # Face buttons (always the operator's)
     bc = (inner.centerx, stick_y)
     s = r * 0.62
     br = max(u(9), int(r * 0.26))
@@ -945,16 +1114,25 @@ def draw_controller(surf, rect, st):
                                      ("B", (1, 0), (255, 70, 80), i.b), ("A", (0, 1), (70, 220, 110), i.a)):
         c = (bc[0] + dx * s, bc[1] + dy * s)
         if on:
-            pygame.draw.circle(surf, lerp(PANEL, col, 0.35), c, br + u(5))
-        pygame.draw.circle(surf, col if on else PANEL_HI, c, br)
-        pygame.draw.circle(surf, col, c, br, u(2))
+            aa_circle(surf, lerp(PANEL, col, 0.35), c, br + u(5))
+        aa_circle(surf, col if on else PANEL_HI, c, br)
+        aa_circle(surf, col, c, br, u(2))
         text(surf, label, c, 12, BG if on else col, bold=True, anchor="center")
-    text(surf, "A brake · Y auto", (bc[0], bc[1] + s + br + u(8)), 10, MUTED, anchor="midtop")
+    text(surf, "A brake · Y " + ("manual" if auto else "auto"), (bc[0], bc[1] + s + br + u(8)), 10, MUTED,
+         anchor="midtop")
 
-    text(surf, "KEYS  W/S drive · A/D turn · Q/E strafe", (inner.centerx, inner.bottom - u(14)), 10, FAINT,
-         anchor="midbottom")
-    text(surf, "SPACE brake · SHIFT full · M auto/manual", (inner.centerx, inner.bottom), 10, FAINT,
-         anchor="midbottom")
+    if auto:
+        banner = pygame.Rect(inner.x, inner.bottom - u(34), inner.w, u(34))
+        aa_rect(surf, lerp(PANEL, VIOLET, 0.16), banner, border_radius=u(6))
+        aa_rect(surf, VIOLET, banner, u(1), border_radius=u(6))
+        text(surf, "AUTONOMY DRIVING", (banner.centerx, banner.y + u(4)), 11, VIOLET, bold=True, anchor="midtop")
+        text(surf, "move a stick, press A or a drive key to take over", (banner.centerx, banner.bottom - u(4)),
+             10, TEXT, anchor="midbottom")
+    else:
+        text(surf, "KEYS  W/S drive · A/D turn · Q/E strafe", (inner.centerx, inner.bottom - u(14)), 10, FAINT,
+             anchor="midbottom")
+        text(surf, "SPACE brake · SHIFT full · M auto/manual", (inner.centerx, inner.bottom), 10, FAINT,
+             anchor="midbottom")
 
 
 def draw_telemetry(surf, rect, st, feeds, now):
@@ -983,15 +1161,16 @@ def draw_telemetry(surf, rect, st, feeds, now):
     for n, (label, value, color) in enumerate(rows):
         y = inner.y + n * line_h
         if n % 2 == 0:
-            pygame.draw.rect(surf, PANEL_HI, (inner.x - u(4), y - u(2), inner.w + u(8), line_h), border_radius=u(3))
+            aa_rect(surf, PANEL_HI, (inner.x - u(4), y - u(2), inner.w + u(8), line_h), border_radius=u(3))
         text(surf, label.upper(), (inner.x + u(2), y + line_h / 2 - u(1)), 10, MUTED, anchor="midleft")
         text(surf, value, (inner.right - u(2), y + line_h / 2 - u(1)), 12, color, anchor="midright")
     # Last packet, as sent
     y = inner.bottom - u(26)
     text(surf, "LAST PACKET", (inner.x + u(2), y), 10, MUTED)
     pkt = st["packet"]
-    max_chars = max(10, int(inner.w / font(10).size("0")[0]))
-    text(surf, pkt if len(pkt) <= max_chars else pkt[:max_chars - 1] + "…", (inner.x + u(2), y + u(13)), 10, CYAN_DIM)
+    max_chars = max(10, int(inner.w / font(10, face="mono").size("0")[0]))
+    text(surf, pkt if len(pkt) <= max_chars else pkt[:max_chars - 1] + "…", (inner.x + u(2), y + u(13)), 10, CYAN_DIM,
+         face="mono")
 
 
 STATE_STYLE = {
@@ -1008,7 +1187,7 @@ def draw_autonomy(surf, rect, st, follower, now):
     if not auto:
         label, color = "MANUAL", MUTED
     pulse = 0.55 + 0.45 * math.sin(now * 5) if auto and follower.state in (SEARCH, LOST) else 1.0
-    text(surf, label, (inner.x, inner.y), 20, lerp(PANEL, color, pulse), bold=True)
+    text(surf, label, (inner.x, inner.y), 20, lerp(PANEL, color, pulse), bold=True, face="num")
     since = now - follower.state_since
     text(surf, f"{since:4.1f}s" if auto else "", (inner.right, inner.y + u(4)), 11, MUTED, anchor="topright")
     reason = follower.reason if auto else f"would be: {STATE_STYLE[follower.state][0].lower()}  ·  {follower.reason}"
@@ -1026,17 +1205,17 @@ def draw_autonomy(surf, rect, st, follower, now):
         r = radius * frac
         pts = [(origin[0] + math.sin(a_) * r, origin[1] - math.cos(a_) * r)
                for a_ in [-half + 2 * half * k / 24 for k in range(25)]]
-        pygame.draw.lines(surf, EDGE if frac < 1 else CYAN_DIM, False, pts, u(1))
+        aa_lines(surf, EDGE if frac < 1 else CYAN_DIM, False, pts, u(1))
     for side in (-1, 1):
-        pygame.draw.line(surf, CYAN_DIM, origin,
+        aa_line(surf, CYAN_DIM, origin,
                          (origin[0] + math.sin(side * half) * radius, origin[1] - math.cos(side * half) * radius), u(1))
     db = math.atan(follower.cfg.turn_deadband * math.tan(half))  # "centred" band
     band = [origin] + [(origin[0] + math.sin(a_) * radius, origin[1] - math.cos(a_) * radius)
                        for a_ in (-db, -db / 2, 0, db / 2, db)]
-    pygame.draw.polygon(surf, lerp(PANEL, GREEN, 0.12), band)
+    aa_polygon(surf, lerp(PANEL, GREEN, 0.12), band)
     if auto and follower.state == SEARCH:  # sweeping beam
         ang = math.sin(now * 2.2) * half
-        pygame.draw.line(surf, AMBER, origin, (origin[0] + math.sin(ang) * radius, origin[1] - math.cos(ang) * radius), u(2))
+        aa_line(surf, AMBER, origin, (origin[0] + math.sin(ang) * radius, origin[1] - math.cos(ang) * radius), u(2))
     target = follower.target if follower.target_visible(now) else None
     if target is not None:
         ang = math.radians(follower.bearing_deg())
@@ -1044,12 +1223,12 @@ def draw_autonomy(surf, rect, st, follower, now):
         r = radius * (1.05 - 0.75 * closeness)  # bigger box = closer to the rover
         pos = (origin[0] + math.sin(ang) * r, origin[1] - math.cos(ang) * r)
         goal = radius * (1.05 - 0.75)  # where the person should be: an arc across the field of view
-        pygame.draw.lines(surf, FAINT, False, [(origin[0] + math.sin(a_) * goal, origin[1] - math.cos(a_) * goal)
+        aa_lines(surf, FAINT, False, [(origin[0] + math.sin(a_) * goal, origin[1] - math.cos(a_) * goal)
                                                for a_ in [-half + 2 * half * k / 16 for k in range(17)]], u(1))
-        pygame.draw.line(surf, lerp(PANEL, GREEN, 0.6), origin, pos, u(1))
-        pygame.draw.circle(surf, lerp(PANEL, GREEN, 0.35), pos, u(11))
-        pygame.draw.circle(surf, GREEN, pos, u(6))
-    pygame.draw.polygon(surf, CYAN, [(origin[0], origin[1] - u(9)), (origin[0] - u(6), origin[1] + u(2)),
+        aa_line(surf, lerp(PANEL, GREEN, 0.6), origin, pos, u(1))
+        aa_circle(surf, lerp(PANEL, GREEN, 0.35), pos, u(11))
+        aa_circle(surf, GREEN, pos, u(6))
+    aa_polygon(surf, CYAN, [(origin[0], origin[1] - u(9)), (origin[0] - u(6), origin[1] + u(2)),
                                      (origin[0] + u(6), origin[1] + u(2))])
 
     # Readouts
@@ -1080,22 +1259,24 @@ def draw_history(surf, rect, history):
     plot = pygame.Rect(inner.x + u(34), inner.y + u(4), inner.w - u(40), inner.h - u(26))
     for v in (100, 50, 0, -50, -100):
         y = plot.centery - v / 100 * plot.h / 2
-        pygame.draw.line(surf, EDGE if v == 0 else GRID, (plot.x, y), (plot.right, y), u(1))
+        aa_line(surf, EDGE if v == 0 else GRID, (plot.x, y), (plot.right, y), u(1))
         text(surf, f"{v:+d}" if v else "0", (plot.x - u(6), y), 10, MUTED, anchor="midright")
     for s in range(1, 10):
         x = plot.right - plot.w * s / 10
-        pygame.draw.line(surf, GRID, (x, plot.top), (x, plot.bottom), u(1))
+        aa_line(surf, GRID, (x, plot.top), (x, plot.bottom), u(1))
     n = len(history)
     if n > 1:
         dx = plot.w / (HISTORY - 1)
+        step = max(1, int(u(2) / dx))  # about one point every 2 points of width
+        ks = list(range(n - 1, -1, -step))[::-1]
         for m in range(4):
             jitter = (m - 1.5) * 1.2 * U  # keep identical lines from hiding each other
             pts = [(plot.right - (n - 1 - k) * dx, plot.centery - history[k][m] / 100 * plot.h / 2 + jitter)
-                   for k in range(n)]
-            pygame.draw.lines(surf, MOTOR_COLORS[m], False, pts, u(2))
+                   for k in ks]
+            aa_lines(surf, MOTOR_COLORS[m], False, pts, u(2))
     x = inner.x + u(34)
     for m, (code, _, _) in enumerate(MOTORS):
-        pygame.draw.rect(surf, MOTOR_COLORS[m], (x, inner.bottom - u(9), u(14), u(4)))
+        aa_rect(surf, MOTOR_COLORS[m], (x, inner.bottom - u(9), u(14), u(4)))
         r = text(surf, code, (x + u(20), inner.bottom - u(7)), 11, TEXT, anchor="midleft")
         x = r.right + u(18)
 
@@ -1116,11 +1297,11 @@ def draw_log(surf, rect):
         lines = textwrap.wrap(msg, chars, break_long_words=True) or [""]
         dot_x = inner.x + (u(4) if narrow else u(64))
         if narrow:
-            text(surf, stamp, (inner.x + u(12), y), 10, FAINT)
+            text(surf, stamp, (inner.x + u(12), y), 10, FAINT, face="mono")
             y += line_h
         else:
-            text(surf, stamp, (inner.x, y), 10, FAINT)
-        pygame.draw.circle(surf, colors.get(level, MUTED), (dot_x, y + u(7)), u(3))
+            text(surf, stamp, (inner.x, y), 10, FAINT, face="mono")
+        aa_circle(surf, colors.get(level, MUTED), (dot_x, y + u(7)), u(3))
         for ln in lines:
             text(surf, ln, (inner.x + (u(12) if narrow else indent), y), 11, TEXT if level != "info" else MUTED)
             y += line_h
@@ -1131,6 +1312,16 @@ def draw_log(surf, rect):
 
 
 NOISE = []
+_noise_cache = {}
+
+
+def scaled_noise(index, size):
+    key = (index, size)
+    if key not in _noise_cache:
+        if len(_noise_cache) > 64:
+            _noise_cache.clear()
+        _noise_cache[key] = fast(pygame.transform.scale(NOISE[index], size), alpha=False)
+    return _noise_cache[key]
 
 
 def make_noise():
@@ -1143,16 +1334,19 @@ def make_noise():
         NOISE.append(s)
 
 
-def draw_cameras(surf, rect, feeds, now, st=None):
+def draw_cameras(surf, rect, feeds, now, st=None, focus=None):
     shown = [f for f in feeds if f.label or (f.age(now) is not None and f.age(now) < LOST_S)]
     live = sum(1 for f in shown if f.age(now) is not None and f.age(now) < STALE_S)
     inner = panel(surf, rect, "CAMERAS", right=f"{live} LIVE  //  UDP {a.base_port}-{a.base_port + len(feeds) - 1}"
                   + ("  //  YOLO" if a.detect else ""), right_color=GREEN if live else MUTED)
-    idle = [f for f in feeds if f not in shown]
-    slots = shown + idle[:max(0, min(4, len(feeds)) - len(shown))]
-    tiles = list(zip(slots, grid(len(slots), inner, u(10))))
+    if focus is not None:  # one camera enlarged to fill the panel
+        tiles = [(focus, inner)]
+    else:
+        idle = [f for f in feeds if f not in shown]
+        slots = shown + idle[:max(0, min(4, len(feeds)) - len(shown))]
+        tiles = list(zip(slots, grid(len(slots), inner, u(10))))
     for feed, tile in tiles:
-        draw_camera_tile(surf, tile, feed, now, False, st)
+        draw_camera_tile(surf, tile, feed, now, focus is not None, st)
     return tiles
 
 
@@ -1177,7 +1371,7 @@ def shade_bar(surf, rect):
 
 
 def draw_camera_tile(surf, tile, feed, now, focused, st=None):
-    pygame.draw.rect(surf, (4, 7, 11), tile, border_radius=u(4))
+    aa_rect(surf, (4, 7, 11), tile, border_radius=u(4))
     age = feed.age(now)
     status = "LIVE" if age is not None and age < STALE_S else "STALE" if age is not None and age < LOST_S else "NO SIGNAL"
     color = {"LIVE": GREEN, "STALE": AMBER, "NO SIGNAL": RED}[status]
@@ -1197,27 +1391,25 @@ def draw_camera_tile(surf, tile, feed, now, focused, st=None):
         # crosshair
         c = fr.center
         for dx, dy in ((1, 0), (-1, 0), (0, 1), (0, -1)):
-            pygame.draw.line(surf, CYAN, (c[0] + dx * u(8), c[1] + dy * u(8)), (c[0] + dx * u(18), c[1] + dy * u(18)),
+            aa_line(surf, CYAN, (c[0] + dx * u(8), c[1] + dy * u(8)), (c[0] + dx * u(18), c[1] + dy * u(18)),
                              u(1))
-        surf.blit(scanlines(fr.size), fr)
         if st and feed.port == st["follow_port"]:
             draw_follow_overlay(surf, fr, st, now)
     else:
-        noise = NOISE[int(now * 15) % len(NOISE)]
-        surf.blit(pygame.transform.scale(noise, view.size), view)
+        surf.blit(scaled_noise(int(now * 15) % len(NOISE), view.size), view)
         msg = "NO GSTREAMER" if not GST and not a.demo else "NO SIGNAL"
         text(surf, msg, (view.centerx, view.centery - u(8)), 18 if view.w > u(300) else 14, RED, bold=True,
-             anchor="center")
+             anchor="center", face="num")
         sub = "brew install gstreamer" if not GST and not a.demo else f"waiting for stream on UDP {feed.port}"
         text(surf, sub, (view.centerx, view.centery + u(14)), 11, MUTED, anchor="center")
     brackets(surf, tile, color if status == "LIVE" else EDGE, 16, 2)
-    pygame.draw.rect(surf, EDGE, tile, u(1), border_radius=u(4))
+    aa_rect(surf, EDGE, tile, u(1), border_radius=u(4))
 
     # Top bar
     top_y = tile.y + u(13)
     shade_bar(surf, pygame.Rect(tile.x + u(1), tile.y + u(1), tile.w - u(2), u(24)))
     blink = status == "LIVE" and int(now * 2) % 2 == 0
-    pygame.draw.circle(surf, color if blink or status != "LIVE" else lerp(color, BG, 0.6), (tile.x + u(13), top_y), u(5))
+    aa_circle(surf, color if blink or status != "LIVE" else lerp(color, BG, 0.6), (tile.x + u(13), top_y), u(5))
     r = text(surf, status, (tile.x + u(23), top_y), 11, color, bold=True, anchor="midleft")
     label = f"CAM {feed.port - a.base_port + 1}  ·  {feed.port}" + (f"  ·  {feed.label}" if feed.label else "")
     max_chars = max(8, int((tile.right - r.right - u(90)) / font(11).size("0")[0]))
@@ -1234,7 +1426,7 @@ def draw_camera_tile(surf, tile, feed, now, focused, st=None):
         info = f"{CAM_W}x{CAM_H}  age {age * 1000:.0f} ms  frames {feed.frames:,}" if age is not None else ""
         if feed.restarts and not feed.demo:
             info += f"  restarts {feed.restarts}"
-        text(surf, info, (tile.x + u(10), bot_y), 10, MUTED, anchor="midleft")
+        text(surf, info, (tile.x + u(10), bot_y), 10, MUTED, anchor="midleft", face="mono")
         if a.detect and feed.detections:
             text(surf, feed.detections[:40], (tile.right - u(10), bot_y), 11, VIOLET, bold=True, anchor="midright")
 
@@ -1246,11 +1438,11 @@ def draw_follow_overlay(surf, fr, st, now):
     band = f.cfg.turn_deadband * fr.w / 2
     for x in (fr.centerx - band, fr.centerx + band):
         for y in range(fr.top + u(30), fr.bottom - u(28), u(10)):
-            pygame.draw.line(surf, lerp((0, 0, 0), GREEN, 0.5), (x, y), (x, y + u(4)), u(1))
+            aa_line(surf, lerp((0, 0, 0), GREEN, 0.5), (x, y), (x, y + u(4)), u(1))
     tag = pygame.Rect(0, 0, u(96), u(18))
     tag.topright = (fr.right - u(8), fr.top + u(30))
-    pygame.draw.rect(surf, VIOLET if auto else PANEL_HI, tag, border_radius=u(9))
-    pygame.draw.rect(surf, VIOLET, tag, u(1), border_radius=u(9))
+    aa_rect(surf, VIOLET if auto else PANEL_HI, tag, border_radius=u(9))
+    aa_rect(surf, VIOLET, tag, u(1), border_radius=u(9))
     text(surf, "FOLLOW CAM", tag.center, 10, BG if auto else VIOLET, bold=True, anchor="center")
     t = f.target if f.target_visible(now) else None
     if t is None:
@@ -1259,8 +1451,8 @@ def draw_follow_overlay(surf, fr, st, now):
     col = GREEN if f.state == TRACK else CYAN
     clip = surf.get_clip()
     surf.set_clip(fr)  # keep the box and its label inside the picture
-    pygame.draw.line(surf, lerp((0, 0, 0), col, 0.7), fr.center, box.center, u(1))
-    pygame.draw.rect(surf, col, box, u(2))
+    aa_line(surf, lerp((0, 0, 0), col, 0.7), fr.center, box.center, u(1))
+    aa_rect(surf, col, box, u(2))
     brackets(surf, box.inflate(u(8), u(8)), col, 14, 3)
     lbl = f"TARGET {t.conf:.0%}  {f.bearing_deg():+.0f}°"
     lw, lh = font(11, True).size(lbl)
@@ -1268,7 +1460,7 @@ def draw_follow_overlay(surf, fr, st, now):
     label_bottom = box.y - u(4) if box.y - u(8) - lh > fr.top + u(26) else box.y + u(8) + lh
     label_bottom = max(label_bottom, fr.top + u(28) + lh)  # never under the camera's top bar
     lx = max(fr.x + u(6), min(box.x, fr.right - lw - u(10)))
-    pygame.draw.rect(surf, col, pygame.Rect(lx - u(4), label_bottom - lh - u(1), lw + u(8), lh + u(2)))
+    aa_rect(surf, col, pygame.Rect(lx - u(4), label_bottom - lh - u(1), lw + u(8), lh + u(2)))
     text(surf, lbl, (lx, label_bottom), 11, BG, bold=True, anchor="bottomleft")
     surf.set_clip(clip)
 
@@ -1280,7 +1472,7 @@ def scanlines(size):
     if size not in _scan:
         s = pygame.Surface(size, pygame.SRCALPHA)
         for y in range(0, size[1], u(3)):
-            pygame.draw.line(s, (0, 0, 0, 40), (0, y), (size[0], y), u(1))
+            aa_line(s, (0, 0, 0, 40), (0, y), (size[0], y), u(1))
         if len(_scan) > 20:
             _scan.clear()
         _scan[size] = s
@@ -1319,12 +1511,12 @@ GST = None
 
 def hover_hint(surf, rect, label="CLICK TO EXPAND"):
     """Highlight the panel or camera under the mouse."""
-    pygame.draw.rect(surf, lerp(EDGE, CYAN, 0.55), rect, u(2), border_radius=u(6))
+    aa_rect(surf, lerp(EDGE, CYAN, 0.55), rect, u(2), border_radius=u(6))
     w, h = font(10, True).size(label)
     tag = pygame.Rect(0, 0, w + u(16), h + u(6))
     tag.bottomright = (rect.right - u(8), rect.bottom - u(8))
-    pygame.draw.rect(surf, PANEL_HI, tag, border_radius=u(4))
-    pygame.draw.rect(surf, CYAN_DIM, tag, u(1), border_radius=u(4))
+    aa_rect(surf, PANEL_HI, tag, border_radius=u(4))
+    aa_rect(surf, CYAN_DIM, tag, u(1), border_radius=u(4))
     text(surf, label, tag.center, 10, CYAN, bold=True, anchor="center")
 
 
@@ -1333,8 +1525,8 @@ def back_hint(surf, rect):
     w, h = font(11, True).size(label)
     tag = pygame.Rect(0, 0, w + u(28), h + u(10))
     tag.center = (rect.centerx, rect.top)  # a tab on the expanded frame's top edge, clear of the content
-    pygame.draw.rect(surf, PANEL_HI, tag, border_radius=u(12))
-    pygame.draw.rect(surf, CYAN, tag, u(1), border_radius=u(12))
+    aa_rect(surf, PANEL_HI, tag, border_radius=u(12))
+    aa_rect(surf, CYAN, tag, u(1), border_radius=u(12))
     text(surf, label, tag.center, 11, CYAN, bold=True, anchor="center")
 
 
@@ -1389,10 +1581,11 @@ def main():
 
     sock = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
     joysticks = {}
-    background, bg_size = None, None
+    background = grid_bg = grid_size = None
     history = deque(maxlen=HISTORY)
     pkt_meter = Meter()
     st = {"motors": (0, 0, 0, 0), "phases": [0.0] * 4, "mode": "IDLE", "source": "NONE", "inputs": Inputs(),
+          "operator": Inputs(), "operator_source": "NONE", "auto_cmd": None,
           "controller_name": None, "pkt_total": 0, "pkt_rate": 0, "send_error": None, "packet": "",
           "gui_fps": 0.0, "res": "", "control": "MANUAL", "follow_port": None}
     pixel_ratio = 1.0
@@ -1420,7 +1613,8 @@ def main():
             log(f"AUTONOMOUS mode: following people with camera {follow_feed().port}", "ok")
         else:
             log(f"MANUAL mode{': ' + why if why else ''}", "warn")
-    expanded = None  # None, ("panel", name) or ("camera", feed): what's filling the screen
+    expanded = None  # None or ("panel", name): the panel filling the screen
+    cam_focus = None  # camera enlarged to fill the camera panel
     tiles = []  # (feed, rect) of the camera boxes last drawn
     panel_rects = {}  # name -> rect of the panels last drawn
     hand_cursor = False
@@ -1437,8 +1631,12 @@ def main():
         dt = clock.tick(60) / 1000
         now = time.monotonic()
         for event in pygame.event.get():
-            if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE and expanded is not None:
-                expanded = None  # Esc first leaves the expanded view, then quits
+            if event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE and (expanded or cam_focus):
+                # Esc steps back: out of the full-screen panel, then out of the enlarged camera, then quits
+                if expanded is not None:
+                    expanded = None
+                else:
+                    cam_focus = None
             elif event.type in (pygame.QUIT, pygame.WINDOWCLOSE) or (
                     event.type == pygame.KEYDOWN and event.key == pygame.K_ESCAPE):
                 running = False
@@ -1462,7 +1660,8 @@ def main():
                 camera = next((f for f, r in tiles if r.collidepoint(pos)), None)
                 if expanded is None or expanded == ("panel", "cameras"):
                     if camera is not None:
-                        expanded = ("camera", camera)  # a camera box: that camera fills the screen
+                        # A camera: enlarge it within the camera panel; click it again for all cameras.
+                        cam_focus = None if cam_focus is not None else camera
                     elif expanded is None:
                         name = next((n for n, r in panel_rects.items() if r.collidepoint(pos)), None)
                         expanded = ("panel", name) if name else None
@@ -1516,6 +1715,16 @@ def main():
         else:
             inp, source = Inputs(), "NONE"
         st["inputs"], st["source"] = inp, source
+        # What the person is doing, shown even while the autonomy drives (so Y, A, sticks still light up).
+        if keys is not None:
+            st["operator"], st["operator_source"] = keys, "KEYBOARD"
+        elif pad is not None:
+            st["operator"], st["operator_source"] = pad, "CONTROLLER"
+        elif a.demo and st["control"] != "AUTO":
+            st["operator"], st["operator_source"] = inp, "SIMULATED"
+        else:
+            st["operator"], st["operator_source"] = Inputs(), "NONE"
+        st["auto_cmd"] = (cmd.turn, cmd.forward) if st["control"] == "AUTO" else None
         st["controller_name"] = js.get_name() if js else ("simulated" if a.demo else None)
 
         msg = packet(inp)
@@ -1564,8 +1773,21 @@ def main():
         zoom = max(0.7, min(2.5, window.size[0] / DESIGN_W, window.size[1] / DESIGN_H))
         set_scale(pixel_ratio * zoom * a.scale)
         st["res"] = f"{W}x{H} @{pixel_ratio:g}x"
-        if bg_size != (W, H, U):
-            background, bg_size = draw_background((W, H)), (W, H, U)
+        if grid_size != (W, H, U):
+            grid_bg, grid_size = draw_background((W, H)), (W, H, U)
+            baked_frames.clear()
+            background = None
+        if background is None or wanted_frames != baked_frames:
+            # (Re)build the background with the panel frames asked for last frame drawn into it.
+            base = U
+            background = grid_bg.copy()
+            for key in sorted(wanted_frames, key=lambda k: k[3]):
+                set_scale(key[3])
+                panel_frame(background, key)
+            set_scale(base)
+            baked_frames.clear()
+            baked_frames.update(wanted_frames)
+        wanted_frames.clear()
         screen.blit(background, (0, 0))
         m, gap, head_h = u(14), u(12), u(60)
         draw_header(screen, pygame.Rect(0, 0, W, head_h), st, now)
@@ -1598,7 +1820,7 @@ def main():
             "rover": lambda r: draw_rover(screen, r, st, now),
             "controller": lambda r: draw_controller(screen, r, st),
             "telemetry": lambda r: draw_telemetry(screen, r, st, feeds, now),
-            "cameras": lambda r: draw_cameras(screen, r, feeds, now, st),
+            "cameras": lambda r: draw_cameras(screen, r, feeds, now, st, cam_focus),
             "autonomy": lambda r: draw_autonomy(screen, r, st, follower, now),
             "history": lambda r: draw_history(screen, r, history),
             "log": lambda r: draw_log(screen, r),
@@ -1617,27 +1839,23 @@ def main():
                 tile = next((r for _, r in tiles if r.collidepoint(mouse)), None)
                 name = next((n for n, r in rects.items() if r.collidepoint(mouse)), None)
                 if tile is not None:
-                    hover_hint(screen, tile)
+                    hover_hint(screen, tile, "CLICK FOR ALL CAMERAS" if cam_focus else "CLICK TO ENLARGE")
                 elif name is not None:
                     hover_hint(screen, rects[name])
                 hovering = tile is not None or name is not None
         else:
             # Draw the one panel over the whole body, scaled up so text and graphics grow with it.
             base = U
-            kind, what = expanded
-            source = rects["cameras"] if kind == "camera" else rects[what]
+            _, what = expanded
+            source = rects[what]
             set_scale(base * max(1.0, min(1.8, full.w / source.w, full.h / source.h)))
-            if kind == "camera":
-                draw_camera_tile(screen, full, what, now, True, st)
-                tiles = []
-            else:
-                result = painters[what](full)
-                tiles = result if what == "cameras" else []
-                if what == "cameras" and pygame.mouse.get_focused():
-                    tile = next((r for _, r in tiles if r.collidepoint(mouse)), None)
-                    if tile is not None:
-                        hover_hint(screen, tile)
-                        hovering = True
+            result = painters[what](full)
+            tiles = result if what == "cameras" else []
+            if what == "cameras" and pygame.mouse.get_focused():
+                tile = next((r for _, r in tiles if r.collidepoint(mouse)), None)
+                if tile is not None:
+                    hover_hint(screen, tile, "CLICK FOR ALL CAMERAS" if cam_focus else "CLICK TO ENLARGE")
+                    hovering = True
             set_scale(base)
             back_hint(screen, full)
         if hovering != hand_cursor:
