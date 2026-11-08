@@ -42,3 +42,11 @@ PORT=5005
 - **Hold B Button:** Strafe Right ➡️ Moves the entire chassis directly sideways to the right by cross-spinning the wheel tracks at maximum power.
 - **Hold X Button:** Strafe Left ⬅️ Moves the entire chassis directly sideways to the left.
 - **Tap A Button:** Emergency Handbrake 🛑 Instantly forces all motor variables back to absolute zero and cuts pin power.
+
+## 🖥️ Ground station dashboard
+`src/gui/rover_dashboard.py` is one window with the rover diagram and live motor outputs, controller state, telemetry and every camera feed. It replaces the controller broadcaster and the camera listener. See [src/gui/README.md](src/gui/README.md). Try it without the rover:
+```sh
+python src/gui/rover_dashboard.py --demo
+```
+
+It also has an autonomous mode that searches for people, faces them and follows them (press M or Y); see [src/autonomy/README.md](src/autonomy/README.md).
